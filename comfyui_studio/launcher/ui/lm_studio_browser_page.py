@@ -15,10 +15,10 @@ class LmStudioBrowserPage(BrowserPage):
     PROFILE_DIR = os.path.join(APP_DIR, "webengine_profile_lm_studio")
     SETTINGS_TOOLTIP = "Вернуться к настройкам, не останавливая LM Studio"
     STOP_TOOLTIP = "Остановить приложение LM Studio"
+    LEGACY_RESOURCES = False
 
     def __init__(self, loc=None, parent=None):
         super().__init__(loc, parent)
-        self.resource_bar.hide()
         self._port = None
         self._retry_btn = QPushButton(self._tr("Повторить загрузку"), self)
         self._retry_btn.clicked.connect(self._retry)

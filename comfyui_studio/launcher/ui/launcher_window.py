@@ -93,6 +93,9 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.rvc_browser_page)
         self.stack.addWidget(self.lm_studio_page)
         self.stack.addWidget(self.lm_studio_browser_page)
+        for page in (self.browser_page, self.rvc_browser_page, self.lm_studio_browser_page):
+            page.configure_appearance(self.config.cfg)
+            self.config.changed.connect(page.configure_appearance)
 
         self.settings_page.stop_requested.connect(self._stop_and_show_settings)
         self.settings_page.quit_studio_requested.connect(self.quit_studio)
@@ -186,7 +189,9 @@ class MainWindow(QMainWindow):
 
         # Трей должен существовать до первого срабатывания монитора —
         # start() сразу делает один опрос, а не ждёт первый тик таймера.
-        self.resource_monitor = ResourceMonitor(self._get_running_port)
+        self.resource_monitor = ResourceMonitor(
+            self._get_running_port, discover_port=self.remote.monitored_comfy_port
+        )
         self.resource_monitor.stats_updated.connect(self._on_stats_updated)
         self.log_bridge.progress_chunk_received.connect(
             self.resource_monitor.feed_log_line
@@ -219,7 +224,11 @@ class MainWindow(QMainWindow):
     def _on_stats_updated(self, stats):
         self.tray.update_stats(stats)
         self.browser_page.update_stats(stats)
+        self.rvc_browser_page.update_stats(stats)
+        self.lm_studio_browser_page.update_stats(stats)
         self.settings_page.resource_bar.update_stats(stats)
+        self.settings_page.dashboard.update_stats(stats)
+        self.remote.publish_pc_status(stats)
 
     # -- запуск/остановка ------------------------------------------------
 
@@ -604,7 +613,11 @@ def create_window(app: QApplication) -> "MainWindow":
     if not QSystemTrayIcon.isSystemTrayAvailable():
         log.warning("Системный трей недоступен — иконка трея не будет показана")
 
+    from comfyui_studio import shared_theme
+
     theme_manager = ThemeManager()
+    if shared_theme.read_interface_theme() and not shared_theme.read_shared_theme():
+        shared_theme.write_shared_theme(theme_manager.current_legacy_theme())
     theme_manager.apply_theme(theme_manager.current_theme(), app)
 
     loc = LocalizationManager()

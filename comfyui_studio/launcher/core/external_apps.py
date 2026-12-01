@@ -77,6 +77,12 @@ EXTERNAL_APPS = [
         exe_name="PromptVault",
         module_name="comfyui_studio.promptvault",
     ),
+    ExternalApp(
+        label="Manga Studio — CBZ Translator",
+        subdir="manga",
+        exe_name="MangaStudio",
+        module_name="comfyui_studio.manga",
+    ),
 ]
 
 

@@ -17,15 +17,18 @@ import gc
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QComboBox,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QProgressBar,
     QPushButton,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from comfyui_studio.studio_appearance import GLASS_CITY, LEGACY, interface_mode
 from comfyui_studio.themes.theme_manager import ThemeManager
 
 from ..core.background import BackgroundTask
@@ -57,6 +60,7 @@ from ..integration.tool_registry import IN_PROCESS_WINDOW_FACTORIES, ON_CLOSE_CA
 from .settings.app_settings_dialog import AppSettingsDialog
 from .widgets.log_panel import LogPanel
 from .widgets.resource_bar import ResourceBar
+from .widgets.studio_dashboard import StudioDashboard
 
 _WEB_APP_MODES = (IMAGINE, IMAGINE_PONY, IEDITOR, LM_STUDIO_APP)
 
@@ -130,7 +134,14 @@ class SettingsPage(QWidget):
         self._rvc_busy = False
         self._lm_studio_busy = False
 
-        root = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self._views = QStackedWidget()
+        outer.addWidget(self._views)
+        self._legacy = QWidget()
+        self._views.addWidget(self._legacy)
+        root = QVBoxLayout(self._legacy)
+        self._legacy_layout = root
 
         # Полоса "ComfyUI уже запущен" — видна только пока процесс жив,
         # и именно тут разведены по смыслу кнопки "Настройки" и "Стоп":
@@ -226,6 +237,7 @@ class SettingsPage(QWidget):
         self.settings_dialog.remote_revoke_requested.connect(self.remote_revoke_requested.emit)
 
         settings_row = QHBoxLayout()
+        settings_row.setContentsMargins(0, 0, 0, 0)
         self.settings_btn = QPushButton(self._tr("Настройки..."))
         self.settings_btn.clicked.connect(self._open_settings_dialog)
         settings_row.addWidget(self.settings_btn)
@@ -237,12 +249,21 @@ class SettingsPage(QWidget):
         # Путь к ним не настраивается — оба поставляются в одном архиве
         # с лаунчером, в фиксированной подпапке tools/.
         self.tools_box = QGroupBox(self._tr("Другие инструменты"))
-        tools_layout = QVBoxLayout(self.tools_box)
+        self._tools_layout = QGridLayout(self.tools_box)
+        self._tool_cards = []
+        self._tool_names = []
         self.external_status_labels = {}
         self.external_launch_btns = {}
-        for app in EXTERNAL_APPS:
+        for index, app in enumerate(EXTERNAL_APPS):
+            card = QWidget()
+            card.setObjectName("toolCard")
+            card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+            card_layout = QVBoxLayout(card)
+            card_layout.setContentsMargins(0, 0, 0, 0)
             row = QHBoxLayout()
-            row.addWidget(QLabel(app.label))
+            name = QLabel(app.label)
+            self._tool_names.append(name)
+            row.addWidget(name)
             row.addStretch(1)
 
             launch_btn = QPushButton(self._tr("Запустить"))
@@ -252,12 +273,14 @@ class SettingsPage(QWidget):
             row.addWidget(launch_btn)
             self.external_launch_btns[app.subdir] = launch_btn
 
-            tools_layout.addLayout(row)
+            card_layout.addLayout(row)
 
             status_label = QLabel("")
             status_label.setWordWrap(True)
             self.external_status_labels[app.subdir] = status_label
-            tools_layout.addWidget(status_label)
+            card_layout.addWidget(status_label)
+            self._tools_layout.addWidget(card, index, 0)
+            self._tool_cards.append(card)
 
         root.addWidget(self.tools_box)
         self._refresh_external_status()
@@ -293,6 +316,7 @@ class SettingsPage(QWidget):
         self.progress_row.setVisible(False)
 
         btn_row = QHBoxLayout()
+        btn_row.setContentsMargins(0, 0, 0, 0)
         btn_row.addStretch(1)
         # Выбор того, что запускать (раньше -- радиокнопки в настройках
         # ComfyUI, без Ultimate RVC). Хранится в cfg["interface"].
@@ -301,10 +325,81 @@ class SettingsPage(QWidget):
         self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
         btn_row.addWidget(self.mode_combo)
         self.launch_btn = QPushButton(self._tr("Запустить"))
+        self.launch_btn.setObjectName("studioLaunch")
         self.launch_btn.setDefault(True)
         self.launch_btn.clicked.connect(self._on_launch)
         btn_row.addWidget(self.launch_btn)
         root.addLayout(btn_row)
+
+        self.dashboard = StudioDashboard(loc)
+        self._views.addWidget(self.dashboard)
+        self._interface_mode = LEGACY
+        self._sections = {
+            "comfy": self.running_bar,
+            "rvc": self.rvc_running_bar,
+            "lm": self.lm_studio_running_bar,
+            "web_apps": self.web_apps_row,
+            "settings": settings_row,
+            "tools": self.tools_box,
+            "notice": self.status_label,
+            "log": self.log_panel,
+            "resources": self.resource_bar,
+            "progress": self.progress_row,
+            "launch": btn_row,
+        }
+        self.config.changed.connect(self._apply_interface)
+        self._apply_interface(cfg)
+
+    def _apply_interface(self, cfg):
+        mode = interface_mode(cfg.get("studio_interface"))
+        if mode != self._interface_mode:
+            previous = self._interface_mode
+            self._interface_mode = mode
+            visible = {
+                name: not item.isHidden()
+                for name, item in self._sections.items()
+                if isinstance(item, QWidget)
+            }
+            # Taking the items detaches the shared button layouts for reuse.
+            if previous == LEGACY:
+                while self._legacy_layout.count():
+                    self._legacy_layout.takeAt(0)
+            else:
+                self.dashboard.clear()
+                visible["resources"] = True
+
+            if mode == LEGACY:
+                for name, item in self._sections.items():
+                    if isinstance(item, QHBoxLayout):
+                        self._legacy_layout.addLayout(item)
+                    else:
+                        self._legacy_layout.addWidget(item, int(name == "log"))
+            else:
+                self.dashboard.arrange(mode, self._sections)
+                visible["resources"] = False
+            for name, shown in visible.items():
+                self._sections[name].setVisible(shown)
+            self._arrange_tools(mode)
+            self._views.setCurrentWidget(self._legacy if mode == LEGACY else self.dashboard)
+        self._configure_dashboard_motion()
+
+    def _arrange_tools(self, mode):
+        columns = 2 if mode == GLASS_CITY else 1
+        self._tools_layout.setColumnStretch(0, 1)
+        self._tools_layout.setColumnStretch(1, int(columns == 2))
+        for name in self._tool_names:
+            name.setWordWrap(mode != LEGACY)
+        for index, card in enumerate(self._tool_cards):
+            self._tools_layout.removeWidget(card)
+            row, column = divmod(index, columns)
+            self._tools_layout.addWidget(card, row, column)
+            padding = 7 if mode != LEGACY else 0
+            card.layout().setContentsMargins(padding, padding, padding, padding)
+
+    def _configure_dashboard_motion(self):
+        self.dashboard.configure(
+            self.config.get("studio_motion", True), not self.progress_row.isHidden()
+        )
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -422,6 +517,7 @@ class SettingsPage(QWidget):
     def show_rvc_progress(self, text):
         self.progress_status_label.setText(text)
         self.progress_row.setVisible(True)
+        self._configure_dashboard_motion()
         self._rvc_busy = True
         self._refresh_launch_btn()
 
@@ -433,6 +529,7 @@ class SettingsPage(QWidget):
         # ComfyUI в этот момент как раз запускается.
         if not self._comfy_launching:
             self.progress_row.setVisible(False)
+            self._configure_dashboard_motion()
         self._rvc_busy = False
         self._refresh_launch_btn()
 
@@ -475,6 +572,7 @@ class SettingsPage(QWidget):
     def show_launch_progress(self, text):
         self.progress_status_label.setText(text)
         self.progress_row.setVisible(True)
+        self._configure_dashboard_motion()
         self._comfy_launching = True
         self._set_launch_controls_enabled(False)
 
@@ -485,6 +583,7 @@ class SettingsPage(QWidget):
         self._comfy_launching = False
         if not self._rvc_busy:
             self.progress_row.setVisible(False)
+            self._configure_dashboard_motion()
         self._set_launch_controls_enabled(True)
 
     def _set_launch_controls_enabled(self, enabled):
@@ -524,6 +623,7 @@ class SettingsPage(QWidget):
         self._refresh_external_status()
         self.log_panel.retranslate_ui()
         self.resource_bar.retranslate_ui()
+        self.dashboard.retranslate_ui()
 
     def _refresh_external_status(self):
         """Показывает, готово ли каждое приложение к запуску (и как именно

@@ -4,14 +4,16 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 
 from ...launcher.core.comfy_api import ComfyAPIClient
 from ...launcher.core.imagine_process import is_imagine_available
+from ...shared_theme import read_appearance
 from .. import app_launcher, comfy_launcher, ieditor_launcher, lm_studio_launcher, pony_launcher
-from ..auth import require_device
+from ..auth import require_device, require_monitoring_device
 from ..gpu_stats import get_gpu_stats
 from ..models import RemoteStatus
+from ..pc_status import PcStatus, current_pc_status
 from ..state import runtime
 
 router = APIRouter()
@@ -22,6 +24,20 @@ router = APIRouter()
 # ровно то, что требует принцип "не дублировать существующую логику"
 # (§0 дорожной карты).
 _comfy_client = ComfyAPIClient()
+
+
+@router.get("/pc-status", response_model=PcStatus | None)
+async def get_pc_status(
+    response: Response, _device_id: str = Depends(require_monitoring_device)
+) -> PcStatus | None:
+    response.headers["Cache-Control"] = "no-store"
+    return current_pc_status()
+
+
+@router.get("/appearance")
+async def get_appearance(response: Response, _device_id: str = Depends(require_monitoring_device)):
+    response.headers["Cache-Control"] = "no-store"
+    return read_appearance()
 
 
 def _studio_version() -> str:

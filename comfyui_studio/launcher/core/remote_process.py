@@ -24,10 +24,12 @@ ComfyUI — Remote можно поднять даже тогда, когда Com
 from __future__ import annotations
 
 import os
+import secrets
 import sys
 
 from ...errors import ProcessStartError
 from ...remote.__main__ import REMOTE_CLI_FLAG
+from ...studio_appearance import TELEMETRY_KEY_ENV
 from .constants import PROJECT_ROOT
 from .logging_setup import log
 from .managed_process import ManagedProcess, find_missing_modules
@@ -144,6 +146,7 @@ class RemoteProcess(ManagedProcess):
         self.comfy_port = comfy_port
         self.imagine_port = imagine_port
         self.dev_mode = dev_mode
+        self.telemetry_key = secrets.token_urlsafe(32)
 
     def start(self):
         cmd, cwd, error = resolve_remote_launch(
@@ -160,4 +163,4 @@ class RemoteProcess(ManagedProcess):
             "Запуск Remote: %s (cwd=%s, comfyui=%s:%s, imagine_port=%s)",
             cmd, cwd, self.comfy_host, self.comfy_port, self.imagine_port,
         )
-        return self._spawn_streamed(cmd, cwd)
+        return self._spawn_streamed(cmd, cwd, env={**os.environ, TELEMETRY_KEY_ENV: self.telemetry_key})

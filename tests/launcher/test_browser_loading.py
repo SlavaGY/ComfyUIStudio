@@ -126,3 +126,60 @@ def test_unloaded_page_cannot_mark_a_future_page_ready(rvc):
     old_page.loadFinished.emit(True)
     assert not rvc._page_ready
     assert rvc._browser_stack.currentWidget() is rvc._loading_label
+
+
+def test_modern_loading_screen_spins_only_while_waiting_for_page(rvc):
+    rvc.configure_appearance({"studio_interface": "black-terminal"})
+    rvc.show()
+    rvc.load(7863)
+    screen = rvc._loading_screen
+    assert rvc._browser_stack.currentWidget() is screen
+    assert screen.accessibleName() == "Загрузка…"
+    assert screen._spin.state().name == "Running"
+
+    rvc.configure_appearance({"studio_interface": "glass-city", "studio_motion": False})
+    assert rvc._browser_stack.currentWidget() is screen
+    assert screen._spin.state().name == "Stopped"
+
+    rvc._profile.finish_clear()
+    rvc._page.loadFinished.emit(False)
+    assert rvc._browser_stack.currentWidget() is rvc._loading_label
+    assert "Не удалось" in rvc._loading_label.text()
+
+    rvc.configure_appearance({"studio_interface": "glass-city"})
+    rvc.load(7863)
+    assert rvc._browser_stack.currentWidget() is screen
+    assert screen._spin.state().name == "Running"
+    rvc._page.loadFinished.emit(True)
+    assert rvc._browser_stack.currentWidget() is rvc.view
+    assert screen._spin.state().name == "Stopped"
+
+    rvc.load(7863)
+    rvc.unload()
+    assert screen._spin.state().name == "Stopped"
+
+
+def test_resource_monitor_uses_live_steps_and_returns_to_legacy(rvc, qapp):
+    monitor = rvc.resource_bar
+    assert monitor.isHidden()
+    rvc.configure_appearance({"studio_interface": "glass-city", "studio_motion": False})
+    rvc.resize(1000, 620)
+    rvc.show()
+    rvc.update_stats({
+        "cpu_percent": 50, "queue_running": 1, "queue_pending": 0,
+        "queue_step": 12, "queue_total_steps": 30,
+    })
+    qapp.processEvents()
+    assert rvc.layout().indexOf(monitor) == 1
+    assert "#82f4f1" in monitor.cpu_chip.styleSheet()
+    assert "Очередь ComfyUI" in monitor.queue_chip.text()
+    assert monitor.progress.isVisible()
+    assert monitor.progress.value() == 12 and monitor.progress.maximum() == 30
+    assert monitor.progress._fill == 0.4
+    rvc.configure_appearance({"studio_interface": "black-terminal", "studio_motion": False})
+    assert "#a5e3cc" in monitor.cpu_chip.styleSheet()
+    rvc.update_stats({"queue_running": 1, "queue_pending": 0})
+    assert monitor.progress.isHidden() and monitor.progress._fill == 0
+    rvc.configure_appearance({"studio_interface": "legacy"})
+    assert monitor.isHidden()
+    assert rvc.layout().indexOf(monitor) == -1

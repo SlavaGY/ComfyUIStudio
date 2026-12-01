@@ -673,9 +673,10 @@ def test_comfy_process_stop_kills_whole_tree_and_resets(monkeypatch, tmp_path):
 
 
 def test_external_apps_registry():
-    assert [a.subdir for a in external_apps.EXTERNAL_APPS] == ["prompt_builder", "promptvault"]
+    assert [a.subdir for a in external_apps.EXTERNAL_APPS] == ["prompt_builder", "promptvault", "manga"]
     assert [a.module_name for a in external_apps.EXTERNAL_APPS] == [
         "comfyui_studio.prompt_builder", "comfyui_studio.promptvault",
+        "comfyui_studio.manga",
     ]
 
 

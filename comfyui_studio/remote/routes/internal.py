@@ -10,11 +10,16 @@ local_guard.py), а не Bearer-токеном устройства: вызыв�
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+import os
+import secrets
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from pydantic import BaseModel
 
+from ...studio_appearance import TELEMETRY_KEY_ENV
 from ..local_guard import require_loopback
 from ..models import SshConfigPush, SshConfigPushResult
+from ..pc_status import PcStatus, publish_pc_status
 from ..ssh_config_store import ssh_config_store
 from ..ws_hub import hub
 
@@ -25,6 +30,14 @@ class GenerationProgressPayload(BaseModel):
     prompt_id: str
     value: int
     max: int
+
+
+@router.post("/internal/pc-status", status_code=204, response_class=Response)
+async def post_pc_status(payload: PcStatus, x_studio_telemetry: str = Header(default="")) -> None:
+    key = os.environ.get(TELEMETRY_KEY_ENV)
+    if not key or not secrets.compare_digest(key.encode(), x_studio_telemetry.encode()):
+        raise HTTPException(403, "Требуется ключ мониторинга Studio.")
+    publish_pc_status(payload)
 
 
 @router.post("/internal/generation-progress", status_code=204, response_model=None, response_class=Response)

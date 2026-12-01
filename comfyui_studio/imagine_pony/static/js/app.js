@@ -1140,6 +1140,7 @@ function insertPlateBefore(referenceNode, url) {
   plate.appendChild(img);
   plate.addEventListener('click', () => openLightbox(url));
   referenceNode.parentNode.insertBefore(plate, referenceNode);
+  window.studioRevealPreview?.(img);
   return plate;
 }
 

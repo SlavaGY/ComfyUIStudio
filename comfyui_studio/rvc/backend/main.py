@@ -27,7 +27,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import params as P
@@ -325,8 +325,9 @@ def job_file(job_id: int, index: int, download: int = 0):
 
 
 @app.get("/api/ui-prefs")
-def get_ui_prefs():
-    theme = shared_theme.read_shared_theme() if shared_theme else None
+def get_ui_prefs(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    theme = shared_theme.read_effective_theme() if shared_theme else None
     language = shared_language.read_shared_language() if shared_language else None
     return {"theme": theme, "language": language}
 
@@ -335,11 +336,14 @@ def get_ui_prefs():
 def put_ui_prefs(prefs: dict):
     theme = prefs.get("theme")
     language = prefs.get("language")
-    if theme and shared_theme:
+    if theme and shared_theme and not shared_theme.read_interface_theme():
         shared_theme.write_shared_theme(theme)
     if language and shared_language:
         shared_language.write_shared_language(language)
     return {"ok": True}
 
 
+_COMMON_STATIC = _STATIC_DIR.parents[1] / "web_common" / "static"
+if _COMMON_STATIC.is_dir():
+    app.mount("/common", StaticFiles(directory=_COMMON_STATIC), name="common")
 app.mount("/", StaticFiles(directory=str(_STATIC_DIR), html=True), name="static")

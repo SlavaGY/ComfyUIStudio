@@ -321,3 +321,34 @@ def test_apply_theme_with_live_widgets_does_not_break(qapp, clean_app_style):
         LauncherThemeManager().apply_theme("Dark")
     finally:
         host.close()
+
+
+def test_open_tools_follow_the_launcher_mode_and_restore_legacy(qapp, clean_app_style, tmp_path, monkeypatch):
+    from PySide6.QtTest import QTest
+
+    from comfyui_studio.jsonfile import atomic_write_json
+
+    config_path = tmp_path / "launcher" / "config.json"
+    monkeypatch.setattr(shared_theme, "LAUNCHER_CONFIG_PATH", str(config_path))
+    shared_theme.write_shared_theme("Nord")
+    atomic_write_json(config_path, {"studio_interface": "legacy"})
+    managers = [manager_class() for manager_class in ALL_MANAGERS]
+    applied = [list() for _ in managers]
+    for manager, history in zip(managers, applied):
+        manager.apply_theme(manager.current_theme(), qapp)
+        manager.theme_applied.connect(history.append)
+
+    for mode, theme, color in (
+        ("glass-city", "Glass City", "#82f4f1"),
+        ("black-terminal", "Black Terminal", "#a5e3cc"),
+        ("legacy", "Nord", "#88C0D0"),
+    ):
+        atomic_write_json(config_path, {"studio_interface": mode})
+        for _ in range(100):
+            if all(history and history[-1] == theme for history in applied):
+                break
+            QTest.qWait(20)
+        assert all(history and history[-1] == theme for history in applied), applied
+        assert color.casefold() in qapp.styleSheet().casefold()
+        assert shared_theme.read_shared_theme() == "Nord"
+        assert all(manager.current_theme() == theme for manager in managers)

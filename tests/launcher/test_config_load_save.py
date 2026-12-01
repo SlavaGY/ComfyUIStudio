@@ -36,9 +36,12 @@ def test_default_config_schema_is_stable():
         "interface", "imagine", "imagine_pony", "env_vars", "log_level", "remote",
         "rvc",  # Ultimate RVC (этап RVC-1), см. docs/history/RVC_APPLY.md
         "lm_studio", "ieditor",
+        "studio_interface", "studio_motion",
     }
     assert d["port"] == 8188
     assert d["interface"] == "comfyui"
+    assert d["studio_interface"] == "legacy"
+    assert d["studio_motion"] is True
     assert d["log_level"] == "INFO"
     assert d["lm_studio"] == {"executable_path": ""}
     assert d["imagine"] == {"port": 7860, "dev_mode": False}

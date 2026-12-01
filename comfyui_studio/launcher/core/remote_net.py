@@ -35,7 +35,7 @@ def is_remote_available(port, timeout=1.0):
         return False
 
 
-def call_local_api(port, method, path, json_body=None, timeout=3.0):
+def call_local_api(port, method, path, json_body=None, timeout=3.0, *, headers=None):
     """Небольшой хелпер для вызовов Remote API с локального ПК из Studio
     UI (получение pairing-кода, список устройств, revoke) -- Settings UI
     работает в отдельном процессе Qt, поэтому обращается к Remote так же,
@@ -50,7 +50,7 @@ def call_local_api(port, method, path, json_body=None, timeout=3.0):
     показать пользователю."""
     url = f"http://127.0.0.1:{port}{path}"
     data = _json.dumps(json_body).encode("utf-8") if json_body is not None else None
-    req = urllib.request.Request(url, data=data, method=method)
+    req = urllib.request.Request(url, data=data, method=method, headers=headers or {})
     if data is not None:
         req.add_header("Content-Type", "application/json")
     with urllib.request.urlopen(req, timeout=timeout) as resp:

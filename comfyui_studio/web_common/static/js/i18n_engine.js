@@ -72,10 +72,15 @@
     // comfyui_studio/themes/theme_manager.py -- строки идут напрямую в
     // data-theme (см. css/themes.css) и в %APPDATA%\ComfyUIStudio\theme.json.
     const THEMES = ["Dark", "Light", "Nord", "Catppuccin Mocha", "Dracula", "GitHub Dark"];
+    const STUDIO_THEMES = ["Glass City", "Black Terminal"];
     const DEFAULT_THEME = "GitHub Dark";
 
+    function knownTheme(name) {
+      return THEMES.includes(name) || STUDIO_THEMES.includes(name);
+    }
+
     function applyTheme(name) {
-      if (!THEMES.includes(name)) name = DEFAULT_THEME;
+      if (!knownTheme(name)) name = DEFAULT_THEME;
       document.documentElement.setAttribute("data-theme", name);
     }
 
@@ -160,15 +165,18 @@
         try {
           const resp = await fetch("api/ui-prefs");
           if (!resp.ok) return false;
-          if (resp.ok) {
-            const prefs = await resp.json();
-            if (prefs.language && prefs.language !== CURRENT_LANG) {
-              I18N.setLanguage(prefs.language, { skipSync: true });
-            }
-            if (prefs.theme && prefs.theme !== I18N.getTheme()) {
-              I18N.setTheme(prefs.theme, { skipSync: true });
-            }
+          const prefs = await resp.json();
+          document.documentElement.setAttribute("data-studio-motion", prefs.motion === false ? "off" : "on");
+          if (prefs.language && prefs.language !== CURRENT_LANG) {
+            I18N.setLanguage(prefs.language, { skipSync: true });
           }
+          const serverTheme = prefs.theme ?? (
+            STUDIO_THEMES.includes(I18N.getTheme()) ? DEFAULT_THEME : null
+          );
+          if (knownTheme(serverTheme) && serverTheme !== I18N.getTheme()) {
+            I18N.setTheme(serverTheme, { skipSync: true });
+          }
+          return true;
         } catch (e) {
           // Studio не смогла ответить (или Imagine запущен отдельно от
           // неё, без /api/ui-prefs вообще) -- остаёмся на том, что уже

@@ -39,10 +39,12 @@ __all__ = [
 class ResourceMonitor(HardwareMixin, WebSocketMixin, EtaMixin, ResourceMonitorBase):
     """Собирает метрики и публикует их через stats_updated(dict)."""
 
-    def __init__(self, get_running_port_fn, parent=None, spawn=None):
+    def __init__(self, get_running_port_fn, parent=None, spawn=None, *, discover_port=None):
         """spawn(fn) позволяет синхронный опрос в тестах; по умолчанию — поток."""
         super().__init__(parent)
         self._get_running_port = get_running_port_fn
+        self._discover_port = discover_port
+        self._observed_port = None
         self._fetch = BackgroundTask(self, spawn=spawn)
         # Пока HTTP-запрос выполняется, показываем последний снимок очереди.
         self._last_queue_stats = {}
@@ -103,6 +105,7 @@ class ResourceMonitor(HardwareMixin, WebSocketMixin, EtaMixin, ResourceMonitorBa
         step_totals = queue_state.step_totals
         stats["queue_running"] = running
         stats["queue_pending"] = pending
+        stats["queue_history_available"] = history_ids is not None
 
         if history_ids is not None:
             if self._session_seen_history_ids is None:
@@ -150,6 +153,9 @@ class ResourceMonitor(HardwareMixin, WebSocketMixin, EtaMixin, ResourceMonitorBa
         stats["queue_eta_seconds"] = self._compute_eta_seconds(
             step_totals, running_ids
         )
+        if current_single_id and self._current_progress is not None:
+            stats["queue_step"] = self._current_progress["done"]
+            stats["queue_total_steps"] = self._current_progress["total"]
 
         if running_ids and self._current_progress is None:
             # Скорость может сохраниться от предыдущего задания;
@@ -201,17 +207,21 @@ class ResourceMonitor(HardwareMixin, WebSocketMixin, EtaMixin, ResourceMonitorBa
     def _poll(self):
         stats = self._collect_hardware_stats()
 
-        port = self._get_running_port()
-        if not port:
-            # ComfyUI не запущен: незавершённый запрос очереди больше не
-            # нужен, сессия и ETA-состояние сбрасываются.
+        managed_port = self._get_running_port()
+        port = managed_port or self._candidate_port()
+        if port != self._observed_port:
             self._fetch.cancel()
-            self._reset_session()
+            if port and self._observed_port:
+                self._reset_session()
             self._last_queue_stats = {}
+            self._observed_port = port
+        if not port:
+            self._reset_session()
             self.stats_updated.emit(stats)
             return
 
-        self._ensure_ws_client(port)
+        if managed_port:
+            self._ensure_ws_client(port)
         started = self._fetch.run(
             lambda: self._fetch_queue_snapshot(port),
             lambda result, error: self._on_queue_snapshot(stats, port, result, error),
@@ -224,17 +234,25 @@ class ResourceMonitor(HardwareMixin, WebSocketMixin, EtaMixin, ResourceMonitorBa
             self.stats_updated.emit(stats)
 
 
+    def _candidate_port(self):
+        return self._discover_port() if self._discover_port is not None else None
+
     def _on_queue_snapshot(self, stats, port, result, error):
         if error is not None:
             log.warning("Ошибка опроса очереди ComfyUI: %s", error)
             result = None
-        if self._get_running_port() != port:
+        managed_port = self._get_running_port()
+        if (managed_port or self._candidate_port()) != port:
             # ComfyUI остановили или порт сменился за время запроса —
             # ответ устарел; следующий тик сам сбросит/перестроит сессию.
             return
         queue_state, history_ids = result if result is not None else (None, None)
         if queue_state is not None:
+            if not managed_port:
+                self._ensure_ws_client(port)
             self._apply_queue_snapshot(stats, queue_state, history_ids)
+        elif not managed_port and not self._ws_connected:
+            self._reset_session()
         self._last_queue_stats = {k: v for k, v in stats.items() if k.startswith("queue_")}
         self.stats_updated.emit(stats)
 

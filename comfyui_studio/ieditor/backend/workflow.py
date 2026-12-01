@@ -15,7 +15,7 @@ from pathlib import Path
 _ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[3]))
 TEMPLATE_PATH = _ROOT / "comfyui_studio" / "ieditor" / "assets" / "workflow_template.json"
 MAX_SEED = 2**53 - 1
-UPLOAD_REF = re.compile(r"ieditor/ieditor_[0-9a-f]{32}\.(?:png|jpg|webp|gif)\Z")
+UPLOAD_REF = re.compile(r"ieditor/ieditor_(?:[0-9a-f]{32}|[0-9a-f]{64})\.(?:png|jpg|webp|gif)\Z")
 
 
 class WorkflowValidationError(ValueError):

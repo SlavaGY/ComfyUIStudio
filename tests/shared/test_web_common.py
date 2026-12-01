@@ -64,6 +64,21 @@ def test_ui_prefs_returns_shared_theme_and_language(client, stores):
     assert client.get("/api/ui-prefs").json() == {"theme": "Nord", "language": "en"}
 
 
+def test_launcher_mode_overrides_web_theme_without_overwriting_legacy(client, stores, monkeypatch):
+    theme, _language = stores
+    monkeypatch.setattr(web_common, "read_interface_theme", lambda: "Glass City")
+    monkeypatch.setattr(web_common, "read_studio_motion", lambda: False)
+    response = client.get("/api/ui-prefs")
+    assert response.json() == {"theme": "Glass City", "language": "en", "motion": False}
+    assert response.headers["Cache-Control"] == "no-store"
+    client.put("/api/ui-prefs", json={"theme": "Light"})
+    assert theme.writes == []
+    css = client.get("/common/css/studio_themes.css")
+    assert css.status_code == 200
+    assert 'data-theme="Black Terminal"' in css.text
+    assert client.get("/common/js/studio_motion.js").status_code == 200
+
+
 def test_ui_prefs_put_writes_only_what_was_sent(client, stores):
     theme, language = stores
     assert client.put("/api/ui-prefs", json={"theme": "Dracula"}).json() == {"ok": True}

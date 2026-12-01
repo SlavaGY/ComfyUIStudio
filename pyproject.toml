@@ -170,6 +170,8 @@ include = ["comfyui_studio*"]
     "ieditor/static/**/*.css",
     "ieditor/static/**/*.js",
     "ieditor/assets/**/*.json",
+    "remote/static/*.css",
+    "remote/static/*.js",
     # Ultimate RVC (comfyui_studio/rvc/) -- тот же фронтенд без сборки.
     "rvc/static/**/*.html",
     "rvc/static/**/*.css",
@@ -182,8 +184,9 @@ include = ["comfyui_studio*"]
     "lm_studio/static/**/*.ttf",
     "lm_studio/static/vendor/**/LICENSE*",
     "lm_studio/static/vendor/README.md",
-    # Общая статика веб-приложений (js/i18n_engine.js), раздаётся по /common.
+    # Общие скрипты и палитры веб-приложений, раздаются по /common.
     "web_common/static/**/*.js",
+    "web_common/static/**/*.css",
 ]
 
 # --------------------------------------------------------------------------

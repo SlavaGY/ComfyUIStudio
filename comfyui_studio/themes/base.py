@@ -23,11 +23,14 @@ import logging
 import sys
 from pathlib import Path
 from typing import Any
+from weakref import WeakSet
 
 from PySide6.QtCore import QObject, QSettings, Signal
 from PySide6.QtWidgets import QApplication
 
 from .. import shared_theme
+from ..studio_appearance import INTERFACE_THEMES
+from .studio_style import palette_for_theme, studio_stylesheet
 
 # Path(__file__).resolve().parent сам по себе не находит файлы внутри
 # сборки PyInstaller — нужен sys._MEIPASS (см. подробный комментарий у
@@ -50,6 +53,7 @@ AVAILABLE_THEMES: dict[str, str] = {
 }
 
 DEFAULT_THEME = "Dark"
+_MODES_BY_THEME = {theme: mode for mode, theme in INTERFACE_THEMES.items()}
 
 # контрастный цвет (совпадает с основным цветом текста темы) для кружка
 # кнопки-переключателя тем: тёмный кружок на светлой теме, светлый — на тёмной
@@ -131,9 +135,12 @@ class BaseThemeManager(QObject):
     def _on_shared_theme_changed(self, theme_name: str) -> None:
         """Вызывается, когда тему поменяли в ДРУГОМ приложении комплекта,
         пока это приложение уже открыто."""
-        if theme_name == self._applied_theme or theme_name not in AVAILABLE_THEMES:
+        theme_name = theme_name or self.current_legacy_theme()
+        if theme_name == self._applied_theme or (
+            theme_name not in AVAILABLE_THEMES and theme_name not in _MODES_BY_THEME
+        ):
             return
-        self.apply_theme(theme_name)
+        self._apply_theme(theme_name)
         self.theme_changed_externally.emit(theme_name)
 
     # --------------------------------------------------
@@ -145,6 +152,9 @@ class BaseThemeManager(QObject):
     # --------------------------------------------------
 
     def current_theme(self) -> str:
+        return shared_theme.read_interface_theme() or self.current_legacy_theme()
+
+    def current_legacy_theme(self) -> str:
         """Имя темы: сначала смотрим общую тему комплекта
         (shared_theme.py) — так подхватывается тема, выбранная в другом
         приложении; если её нет, откатываемся на собственные QSettings, а
@@ -162,12 +172,21 @@ class BaseThemeManager(QObject):
 
     def circle_color(self, theme_name: str) -> str:
         """Контрастный цвет для круглой кнопки-переключателя тем."""
+        if palette := palette_for_theme(theme_name):
+            return palette.text
         return CIRCLE_COLORS.get(theme_name, "#ffffff")
 
     # --------------------------------------------------
 
     def load_stylesheet(self, theme_name: str) -> str:
         """Базовый .qss темы + добавка приложения (с кэшированием)."""
+        if mode := _MODES_BY_THEME.get(theme_name):
+            if theme_name not in self._cache:
+                self._cache[theme_name] = (
+                    studio_stylesheet(mode, settings=True, global_style=True)
+                    + "\n" + self.supplemental_qss(theme_name)
+                )
+            return self._cache[theme_name]
         if theme_name not in AVAILABLE_THEMES:
             theme_name = DEFAULT_THEME
 
@@ -196,25 +215,51 @@ class BaseThemeManager(QObject):
 
     def apply_theme(self, theme_name: str, app: QApplication | None = None) -> None:
         """Применяет тему ко всему приложению и запоминает выбор."""
+        modern = shared_theme.read_interface_theme()
+        if modern or theme_name in _MODES_BY_THEME:
+            self._apply_theme(modern or theme_name, app)
+            return
+        if theme_name not in AVAILABLE_THEMES:
+            theme_name = DEFAULT_THEME
+        self._apply_theme(theme_name, app, persist=True)
+
+    def _apply_theme(
+        self, theme_name: str, app: QApplication | None = None, *, persist: bool = False,
+    ) -> None:
         if app is None:
             instance = QApplication.instance()
             if not isinstance(instance, QApplication):
                 return
             app = instance
 
-        if theme_name not in AVAILABLE_THEMES:
-            theme_name = DEFAULT_THEME
-
-        stylesheet = self.load_stylesheet(theme_name)
-        app.setStyleSheet(stylesheet)
+        managers: WeakSet[BaseThemeManager] | None = getattr(app, "_studio_theme_managers", None)
+        if managers is None:
+            managers = WeakSet()
+            setattr(app, "_studio_theme_managers", managers)
+        managers.add(self)
+        mode = _MODES_BY_THEME.get(theme_name)
+        repolish = self.repolish_widgets
+        if mode:
+            # Opening another tool in the same QApplication must keep the
+            # extra controls of tools that are already open.
+            tools = {type(manager): manager for manager in managers}
+            additions = dict.fromkeys(manager.supplemental_qss(theme_name) for manager in tools.values())
+            common = studio_stylesheet(mode, settings=True, global_style=True)
+            stylesheet = "\n".join(filter(None, (common, *additions)))
+            repolish = any(manager.repolish_widgets for manager in tools.values())
+        else:
+            stylesheet = self.load_stylesheet(theme_name)
+        changed = app.styleSheet() != stylesheet
+        if changed:
+            app.setStyleSheet(stylesheet)
         self._log.info(
             "Применена тема '%s' (%d байт стилей из %s)",
             theme_name,
             len(stylesheet),
-            self.themes_dir / AVAILABLE_THEMES[theme_name],
+            AVAILABLE_THEMES.get(theme_name, "Studio"),
         )
 
-        if self.repolish_widgets:
+        if changed and repolish:
             # QApplication.setStyleSheet() не всегда сам перерисовывает
             # уже созданные виджеты — известная особенность Qt/PySide.
             # Форсируем re-polish всех существующих виджетов, иначе тема
@@ -225,9 +270,6 @@ class BaseThemeManager(QObject):
                 widget.style().polish(widget)
                 widget.update()
 
-        self._settings.setValue("theme", theme_name)
-        self._settings.sync()
-
         self._applied_theme = theme_name
         if self._watcher is not None:
             self._watcher.mark_applied(theme_name)
@@ -235,6 +277,9 @@ class BaseThemeManager(QObject):
         # Общая тема комплекта — чтобы остальные приложения, запущенные
         # после этого (или уже открытые — см. SharedThemeWatcher),
         # применили ту же тему.
-        shared_theme.write_shared_theme(theme_name)
+        if persist:
+            self._settings.setValue("theme", theme_name)
+            self._settings.sync()
+            shared_theme.write_shared_theme(theme_name)
 
         self.theme_applied.emit(theme_name)

@@ -8,13 +8,10 @@ Imagine и Imagine Pony были написаны «по образцу» дру
   собранного exe, где он лежит под ``sys._MEIPASS``);
 * ``register_ui_prefs()`` -- ``GET/PUT /api/ui-prefs``: тема и язык общие с
   остальным комплектом (``shared_theme.py`` / ``shared_language.py``);
-* ``mount_common_static()`` -- раздача ``web_common/static`` по ``/common``:
-  там лежит общий JS-движок переводов ``js/i18n_engine.js``, который
-  подключают страницы обоих приложений.
+* ``mount_common_static()`` -- раздача общих скриптов и палитр по ``/common``.
 
-Ultimate RVC сюда сознательно не подключён: у него отдельное окружение и
-копия нужных модулей Studio в ``rvc_app_src`` (см. tests/launcher/
-test_rvc_app_isolation.py), а движок переводов проще и свой.
+Ultimate RVC раздаёт ту же статику отдельно: у него своё окружение и
+копия нужных файлов Studio в ``rvc_app_src``.
 
 Модуль тянет fastapi/starlette, поэтому импортируют его только бэкенды веб-
 приложений, а не код с Qt.
@@ -23,7 +20,7 @@ test_rvc_app_isolation.py), а движок переводов проще и с�
 import sys
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 
 from .static_cache import CachedStaticFiles, CachePolicyMiddleware
 
@@ -36,9 +33,16 @@ try:
     # отдаёт {"theme": null, "language": null}, а переключатели темы/языка в
     # интерфейсе остаются чисто локальными (localStorage).
     from comfyui_studio import shared_language, shared_theme
+    from comfyui_studio.shared_theme import read_interface_theme, read_studio_motion
 except ImportError:  # pragma: no cover - запущено отдельно от Studio
     shared_theme = None  # type: ignore[assignment]
     shared_language = None  # type: ignore[assignment]
+
+    def read_interface_theme():
+        return None
+
+    def read_studio_motion():
+        return True
 
 #: URL-префикс общей статики; в index.html страниц он пишется ОТНОСИТЕЛЬНО
 #: (``common/js/...`` без ведущего «/»), иначе за reverse-proxy Remote
@@ -67,24 +71,26 @@ def mount_common_static(app: FastAPI) -> None:
 def register_ui_prefs(app: FastAPI) -> None:
     """``GET/PUT /api/ui-prefs`` -- тема и язык, общие для всего комплекта.
 
-    Читает/пишет те же ``%APPDATA%\\ComfyUIStudio\\theme.json`` и
-    ``language.json``, что и Qt-приложения (shared_theme.py /
-    shared_language.py), поэтому выбор, сделанный в одном месте,
-    подхватывается остальными. У веб-страницы нет файлового watcher'а, как у
-    QFileSystemWatcher, -- вместо него страница опрашивает этот эндпоинт
-    (см. js/i18n_engine.js)."""
+    Возвращает активное оформление лаунчера и общий язык. PUT сохраняет
+    старый контракт для классической палитры и языка. Открытые страницы
+    периодически перечитывают значения через js/i18n_engine.js."""
 
     @app.get("/api/ui-prefs")
-    def get_ui_prefs():
-        theme = shared_theme.read_shared_theme() if shared_theme else None
+    def get_ui_prefs(response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        modern = read_interface_theme()
+        theme = modern or (shared_theme.read_shared_theme() if shared_theme else None)
         language = shared_language.read_shared_language() if shared_language else None
-        return {"theme": theme, "language": language}
+        prefs = {"theme": theme, "language": language}
+        if modern:
+            prefs["motion"] = read_studio_motion()
+        return prefs
 
     @app.put("/api/ui-prefs")
     def put_ui_prefs(prefs: dict):
         theme = prefs.get("theme")
         language = prefs.get("language")
-        if theme and shared_theme:
+        if theme and shared_theme and not read_interface_theme():
             shared_theme.write_shared_theme(theme)
         if language and shared_language:
             shared_language.write_shared_language(language)

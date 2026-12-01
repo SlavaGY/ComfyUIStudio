@@ -39,6 +39,8 @@ class ThemeManager(BaseThemeManager):
     repolish_widgets = True
 
     def supplemental_qss(self, theme_name: str) -> str:
+        if theme_name not in AVAILABLE_THEMES:
+            return ""
         path = self.themes_dir / "launcher" / AVAILABLE_THEMES[theme_name]
         try:
             return path.read_text(encoding="utf-8")

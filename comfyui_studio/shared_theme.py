@@ -12,9 +12,9 @@ QSettings (отдельный раздел реестра на приложен�
 и перезаписывается при каждом переключении темы — так все три
 приложения сходятся к одной и той же теме.
 
-Кроме того, SharedThemeWatcher следит за этим файлом через
-QFileSystemWatcher, так что смена темы применяется СРАЗУ во всех уже
-запущенных приложениях комплекта, а не только при следующем их запуске.
+Новые интерфейсы берутся из config.json лаунчера и имеют приоритет над
+классической палитрой. SharedThemeWatcher следит за обоими файлами,
+чтобы открытые приложения подхватывали выбор без перезапуска.
 
 Модуль сознательно не зависит от Qt в своей "файловой" части (read/write
 работают из любого кода), а Qt-зависимая часть (SharedThemeWatcher)
@@ -25,10 +25,12 @@ import logging
 import os
 
 from . import app_paths
-from .jsonfile import atomic_write_json
+from .jsonfile import atomic_write_json, load_json_or_default
+from .studio_appearance import INTERFACE_THEMES, interface_mode
 
 SHARED_DIR = app_paths.studio_data_dir()
 SHARED_THEME_PATH = os.path.join(SHARED_DIR, "theme.json")
+LAUNCHER_CONFIG_PATH = os.path.join(app_paths.launcher_data_dir(), "config.json")
 
 log = logging.getLogger("comfyui_studio.shared_theme")
 
@@ -69,6 +71,33 @@ def write_shared_theme(theme_name):
         log.warning("Не удалось записать общий файл темы %s: %s", SHARED_THEME_PATH, e)
 
 
+def read_interface_mode():
+    config = load_json_or_default(LAUNCHER_CONFIG_PATH, {})
+    return interface_mode(config.get("studio_interface"))
+
+
+def read_studio_motion():
+    return load_json_or_default(LAUNCHER_CONFIG_PATH, {}).get("studio_motion") is not False
+
+
+def read_interface_theme():
+    return INTERFACE_THEMES.get(read_interface_mode())
+
+
+def read_effective_theme():
+    return read_interface_theme() or read_shared_theme()
+
+
+def read_appearance():
+    config = load_json_or_default(LAUNCHER_CONFIG_PATH, {})
+    mode = interface_mode(config.get("studio_interface"))
+    return {
+        "interface": mode,
+        "theme": INTERFACE_THEMES.get(mode) or read_shared_theme(),
+        "motion": config.get("studio_motion") is not False,
+    }
+
+
 try:
     from PySide6.QtCore import QFileSystemWatcher, QObject, Signal
 except ImportError:  # pragma: no cover - модуль остаётся полезен и без Qt
@@ -97,12 +126,13 @@ if QFileSystemWatcher is not None:
         def __init__(self, parent=None):
             super().__init__(parent)
             self._watcher = QFileSystemWatcher(self)
-            self._last_theme = read_shared_theme()
+            self._last_theme = read_effective_theme()
+            self._paths = (SHARED_THEME_PATH, LAUNCHER_CONFIG_PATH)
             try:
-                os.makedirs(SHARED_DIR, exist_ok=True)
-                self._watcher.addPath(SHARED_DIR)
-                if os.path.isfile(SHARED_THEME_PATH):
-                    self._watcher.addPath(SHARED_THEME_PATH)
+                for directory in dict.fromkeys(os.path.dirname(path) for path in self._paths):
+                    os.makedirs(directory, exist_ok=True)
+                    self._watcher.addPath(directory)
+                self._watch_files()
             except OSError as e:
                 log.warning("Не удалось начать слежение за %s: %s", SHARED_DIR, e)
             self._watcher.directoryChanged.connect(self._on_changed)
@@ -110,20 +140,24 @@ if QFileSystemWatcher is not None:
 
         def _on_changed(self, _path):
             try:
-                if (
-                    os.path.isfile(SHARED_THEME_PATH)
-                    and SHARED_THEME_PATH not in self._watcher.files()
-                ):
-                    self._watcher.addPath(SHARED_THEME_PATH)
+                self._watch_files()
             except RuntimeError:
                 # C++-объект QFileSystemWatcher уже удалён (сигнал пришёл
                 # при завершении приложения) — слежение больше не нужно
                 return
 
-            theme = read_shared_theme()
-            if theme and theme != self._last_theme:
+            theme = read_effective_theme()
+            if not theme and self._last_theme not in INTERFACE_THEMES.values():
+                return
+            if theme != self._last_theme:
                 self._last_theme = theme
-                self.theme_changed.emit(theme)
+                self.theme_changed.emit(theme or "")
+
+        def _watch_files(self):
+            watched = self._watcher.files()
+            for path in self._paths:
+                if os.path.isfile(path) and path not in watched:
+                    self._watcher.addPath(path)
 
         def mark_applied(self, theme_name):
             """Отметить тему как уже применённую этим же процессом —

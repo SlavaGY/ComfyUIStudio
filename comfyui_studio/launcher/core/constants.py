@@ -53,6 +53,8 @@ REMOTE_APPS_LOG_PATH = os.path.join(APP_DIR, "remote_apps.log")
 RVC_LOG_PATH = os.path.join(APP_DIR, "rvc_last_run.log")
 
 DEFAULT_CONFIG = {
+    "studio_interface": "legacy",
+    "studio_motion": True,
     "root_path": "",
     "script": "",
     "port": 8188,
@@ -76,7 +78,7 @@ DEFAULT_CONFIG = {
     # Imagine Pony (comfyui_studio/imagine_pony/, interface == "imagine_pony"):
     # порт веб-интерфейса. 7860 занят Imagine, 7861 -- Remote.
     "imagine_pony": {"port": 7862},
-    "ieditor": {"port": 7865},
+    "ieditor": {"port": 7865, "sources_dir": ""},
     # НОВОЕ (этап 4 дорожной карты, "Единое дерево настроек" ->
     # ComfyUI -> Environment): переменные окружения, добавляемые/
     # переопределяемые поверх os.environ для процесса ComfyUI -- см.

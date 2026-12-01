@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import webbrowser
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QSignalBlocker, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from comfyui_studio import __version__ as APP_VERSION
+from comfyui_studio.studio_appearance import INTERFACE_MODES, LEGACY, interface_mode
 from comfyui_studio.themes.theme_manager import ThemeManager
 
 from ...core import autostart
@@ -49,11 +50,12 @@ class GeneralSettingsPage(QWidget):
     # SettingsPage.language_changed).
     language_changed = Signal(str)
 
-    def __init__(self, cfg: dict, theme_manager: ThemeManager, loc=None, parent=None):
+    def __init__(self, cfg: dict, theme_manager: ThemeManager, loc=None, parent=None, *, store=None):
         super().__init__(parent)
         self.cfg = cfg
         self.theme_manager = theme_manager
         self.loc = loc
+        self.store = store
 
         root = QVBoxLayout(self)
 
@@ -65,12 +67,25 @@ class GeneralSettingsPage(QWidget):
         form = QFormLayout(appearance_box)
 
         self.theme_combo = QComboBox()
+        self.theme_combo.setToolTip(self._tr("Палитра классического интерфейса"))
         self.theme_combo.addItems(theme_manager.available_themes())
-        self.theme_combo.setCurrentText(theme_manager.current_theme())
+        self.theme_combo.setCurrentText(theme_manager.current_legacy_theme())
         self.theme_combo.currentTextChanged.connect(self._on_theme_changed)
         theme_manager.theme_changed_externally.connect(self._on_theme_changed_externally)
         self.theme_row_label = QLabel(self._tr("Тема оформления:"))
         form.addRow(self.theme_row_label, self.theme_combo)
+
+        self.interface_row_label = QLabel()
+        self.interface_combo = QComboBox()
+        self.interface_motion = QCheckBox()
+        self._translate_interface()
+        self._sync_interface(cfg)
+        self.interface_combo.currentIndexChanged.connect(self._on_interface_changed)
+        self.interface_motion.toggled.connect(self._on_motion_changed)
+        if self.store is not None:
+            self.store.changed.connect(self._sync_interface)
+        form.addRow(self.interface_row_label, self.interface_combo)
+        form.addRow(self.interface_motion)
 
         self.language_combo = QComboBox()
         if self.loc is not None:
@@ -144,13 +159,38 @@ class GeneralSettingsPage(QWidget):
 
     # -- тема -------------------------------------------------------
 
+    def _sync_interface(self, cfg):
+        with QSignalBlocker(self.interface_combo), QSignalBlocker(self.interface_motion):
+            mode = interface_mode(cfg.get("studio_interface"))
+            self.interface_combo.setCurrentIndex(self.interface_combo.findData(mode))
+            self.theme_combo.setEnabled(mode == LEGACY)
+            self.interface_motion.setChecked(cfg.get("studio_motion", True))
+
+    def _translate_interface(self):
+        self.interface_row_label.setText(self._tr("Интерфейс Studio:"))
+        self.interface_motion.setText(self._tr("Анимации новых интерфейсов"))
+        with QSignalBlocker(self.interface_combo):
+            previous = self.interface_combo.currentData()
+            self.interface_combo.clear()
+            for mode, label in INTERFACE_MODES.items():
+                self.interface_combo.addItem(self._tr(label), mode)
+            self.interface_combo.setCurrentIndex(self.interface_combo.findData(interface_mode(previous)))
+
+    def _on_interface_changed(self, _index):
+        if self.store is not None:
+            self.store.update({"studio_interface": self.interface_combo.currentData()})
+
+    def _on_motion_changed(self, enabled):
+        if self.store is not None:
+            self.store.update({"studio_motion": enabled})
+
     def _on_theme_changed(self, name):
         self.theme_manager.apply_theme(name)
         log.info("Тема оформления изменена на: %s", name)
 
-    def _on_theme_changed_externally(self, name):
+    def _on_theme_changed_externally(self, _name):
         self.theme_combo.blockSignals(True)
-        self.theme_combo.setCurrentText(name)
+        self.theme_combo.setCurrentText(self.theme_manager.current_legacy_theme())
         self.theme_combo.blockSignals(False)
 
     # -- язык -------------------------------------------------------
@@ -204,6 +244,8 @@ class GeneralSettingsPage(QWidget):
     def retranslate_ui(self):
         self.appearance_box.setTitle(self._tr("Оформление и язык"))
         self.theme_row_label.setText(self._tr("Тема оформления:"))
+        self.theme_combo.setToolTip(self._tr("Палитра классического интерфейса"))
+        self._translate_interface()
         self.language_row_label.setText(self._tr("Язык интерфейса:"))
         self.startup_box.setTitle(self._tr("Автозапуск"))
         self.autostart_check.setText(

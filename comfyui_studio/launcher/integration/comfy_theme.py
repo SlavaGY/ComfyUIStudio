@@ -23,6 +23,8 @@ COMFY_PALETTE_MAP = {
     "GitHub Dark": "github",
     "Catppuccin Mocha": "dark",
     "Dracula": "dark",
+    "Glass City": "nord",
+    "Black Terminal": "dark",
 }
 
 

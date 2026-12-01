@@ -125,7 +125,8 @@
     "Файл": "File",
   };
 
-  const THEMES = ["Dark", "Light", "Nord", "Catppuccin Mocha", "Dracula", "GitHub Dark"];
+  const CLASSIC_THEMES = ["Dark", "Light", "Nord", "Catppuccin Mocha", "Dracula", "GitHub Dark"];
+  const THEMES = [...CLASSIC_THEMES, "Glass City", "Black Terminal"];
   const listeners = [];
   let lang = "ru";
 
@@ -166,10 +167,26 @@
     document.documentElement.dataset.theme = name;
     $("#themeSelect").value = name;
     remember("theme", name);
-    if (persist) pushPrefs({ theme: name });
+    if (persist && CLASSIC_THEMES.includes(name)) pushPrefs({ theme: name });
   }
 
-  async function init() {
+  async function syncPrefs() {
+    try {
+      const res = await fetch("api/ui-prefs", { cache: "no-store" });
+      if (!res.ok) return false;
+      const prefs = await res.json();
+      const shared = THEMES.includes(prefs.theme);
+      $("#themeSelect").disabled = shared;
+      if (shared && prefs.theme !== document.documentElement.dataset.theme) setTheme(prefs.theme, false);
+      if (!shared && !CLASSIC_THEMES.includes(document.documentElement.dataset.theme)) setTheme("GitHub Dark", false);
+      if (prefs.language && prefs.language !== lang) setLanguage(prefs.language, false);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function init() {
     const themeSelect = $("#themeSelect");
     THEMES.forEach((name) => {
       const o = document.createElement("option");
@@ -181,12 +198,8 @@
 
     setTheme(recall("theme") || "GitHub Dark", false);
     setLanguage(recall("lang") || "ru", false);
-    try {
-      const res = await fetch("api/ui-prefs");
-      const prefs = await res.json();
-      if (prefs.theme) setTheme(prefs.theme, false);
-      if (prefs.language) setLanguage(prefs.language, false);
-    } catch (e) { /* общих настроек нет -- остаются локальные */ }
+    void syncPrefs();
+    if (window.createBackgroundPoll) window.createBackgroundPoll(syncPrefs, 5000);
   }
 
   window.RVC_I18N = { t, applyI18n, setLanguage, onChange: (f) => listeners.push(f), EN };

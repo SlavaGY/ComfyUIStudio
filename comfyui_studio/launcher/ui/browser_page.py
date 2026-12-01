@@ -17,8 +17,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ...studio_appearance import LEGACY, interface_mode
 from ..core.constants import WEBENGINE_PROFILE_DIR
 from .widgets.resource_bar import ResourceBar
+from .widgets.studio_motion import BrowserLoadingScreen
 
 
 class RestrictedWebPage(QWebEnginePage):
@@ -77,6 +79,7 @@ class BrowserPage(QWidget):
     PROFILE_DIR = WEBENGINE_PROFILE_DIR
     SETTINGS_TOOLTIP = "Вернуться к настройкам, не останавливая ComfyUI"
     STOP_TOOLTIP = "Остановить процесс ComfyUI"
+    LEGACY_RESOURCES = True
 
     # Раздельные сигналы: "Настройки" НЕ останавливает сервер,
     # "Остановить" — останавливает сервер.
@@ -93,28 +96,30 @@ class BrowserPage(QWidget):
         top_bar = QWidget()
         top_bar.setFixedHeight(40)
         # Общий QSS задаёт цвет панели в соответствии с темой приложения.
-        top_row = QHBoxLayout(top_bar)
-        top_row.setContentsMargins(10, 0, 10, 0)
+        self._top_row = QHBoxLayout(top_bar)
+        self._top_row.setContentsMargins(10, 0, 10, 0)
 
         self.address_label = QLabel("")
-        top_row.addWidget(self.address_label)
+        self._top_row.addWidget(self.address_label)
 
         self.resource_bar = ResourceBar(loc=self.loc)
-        top_row.addWidget(self.resource_bar)
+        self._top_row.addWidget(self.resource_bar)
+        self.resource_bar.setVisible(self.LEGACY_RESOURCES)
+        self._modern_interface = False
 
-        top_row.addStretch(1)
+        self._top_row.addStretch(1)
 
         self.settings_btn = QPushButton(self._tr("\u2190 Настройки"))
         self.settings_btn.setToolTip(self._tr(self.SETTINGS_TOOLTIP))
         self.settings_btn.setFlat(True)
         self.settings_btn.clicked.connect(self.settings_requested.emit)
-        top_row.addWidget(self.settings_btn)
+        self._top_row.addWidget(self.settings_btn)
 
         self.stop_btn = QPushButton(self._tr("\u23F9 Остановить"))
         self.stop_btn.setToolTip(self._tr(self.STOP_TOOLTIP))
         self.stop_btn.setFlat(True)
         self.stop_btn.clicked.connect(self.stop_requested.emit)
-        top_row.addWidget(self.stop_btn)
+        self._top_row.addWidget(self.stop_btn)
 
         layout.addWidget(top_bar)
 
@@ -126,6 +131,9 @@ class BrowserPage(QWidget):
         self._loading_label.setAlignment(Qt.AlignCenter)
         self._loading_label.setWordWrap(True)
         self._browser_stack.addWidget(self._loading_label)
+        self._loading_screen = BrowserLoadingScreen()
+        self._loading_screen.set_caption(self._tr("Загрузка…"))
+        self._browser_stack.addWidget(self._loading_screen)
         self._browser_stack.addWidget(self.view)
         layout.addWidget(self._browser_stack)
 
@@ -133,6 +141,7 @@ class BrowserPage(QWidget):
         self._page = None
         self._profile_ready = True
         self._pending_port = None
+        self._loading = False
         self._load_failed = False
         # True только когда встроенная страница ComfyUI реально
         # догрузилась — до этого runJavaScript() либо ничего не найдёт
@@ -150,13 +159,15 @@ class BrowserPage(QWidget):
         self.stop_btn.setToolTip(self._tr(self.STOP_TOOLTIP))
         self.resource_bar.retranslate_ui()
         self._update_loading_text()
+        self._loading_screen.set_caption(self._tr("Загрузка…"))
 
     def load(self, port):
         self._pending_port = port
+        self._loading = True
         self._page_ready = False
         self._load_failed = False
         self._update_loading_text()
-        self._browser_stack.setCurrentWidget(self._loading_label)
+        self._show_loading_screen()
         self.address_label.setText(f"http://127.0.0.1:{port}/")
         if self._profile is None:
             os.makedirs(self.PROFILE_DIR, exist_ok=True)
@@ -191,6 +202,7 @@ class BrowserPage(QWidget):
         подписаться на downloadRequested). Для ComfyUI -- ничего."""
 
     def _on_load_finished(self, ok):
+        self._loading = False
         self._page_ready = bool(ok)
         self._load_failed = not ok
         self._update_loading_text()
@@ -206,6 +218,10 @@ class BrowserPage(QWidget):
             if self._load_failed else "Загрузка интерфейса..."
         )
         self._loading_label.setText(self._tr(text))
+
+    def _show_loading_screen(self):
+        screen = self._loading_screen if self._modern_interface else self._loading_label
+        self._browser_stack.setCurrentWidget(screen)
 
     def apply_color_palette(self, palette_id):
         """Переключает встроенную палитру ComfyUI в УЖЕ открытой странице —
@@ -242,10 +258,30 @@ class BrowserPage(QWidget):
     def update_stats(self, stats: dict):
         self.resource_bar.update_stats(stats)
 
+    def configure_appearance(self, config):
+        mode = interface_mode(config.get("studio_interface"))
+        modern = mode != LEGACY
+        if modern != self._modern_interface:
+            self._modern_interface = modern
+            if modern:
+                self._top_row.removeWidget(self.resource_bar)
+                self.layout().insertWidget(1, self.resource_bar)
+            else:
+                self.layout().removeWidget(self.resource_bar)
+                self._top_row.insertWidget(1, self.resource_bar)
+            self.resource_bar.setVisible(modern or self.LEGACY_RESOURCES)
+        motion = config.get("studio_motion", True)
+        self.resource_bar.configure(mode, motion)
+        if modern:
+            self._loading_screen.configure(mode, motion)
+        if self._loading:
+            self._show_loading_screen()
+
     def unload(self):
         # Отвязываем страницу от вида перед уничтожением процесса,
         # чтобы не тянуть загрузку "мёртвого" сервера.
         self._page_ready = False
+        self._loading = False
         self._pending_port = None
         self._browser_stack.setCurrentWidget(self._loading_label)
         if self._profile is not None and self._profile_ready:

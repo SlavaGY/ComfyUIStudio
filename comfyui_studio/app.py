@@ -71,6 +71,13 @@ def main():
         lambda: create_promptvault_window(app, standalone=False),
     )
 
+    def create_manga_window():
+        from comfyui_studio.manga.window import create_window
+        return create_window()
+
+    register_in_process_app("manga", create_manga_window)
+
+
     launcher_window = create_launcher_window(app)
     launcher_window.show()
 

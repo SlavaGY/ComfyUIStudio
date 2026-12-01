@@ -7,8 +7,7 @@
   * свой профиль WebEngine (имя и папка хранилища), чтобы не делить
     хранилище с ComfyUI -- см. атрибуты класса в BrowserPage;
   * подписи кнопок про Ultimate RVC, а не ComfyUI;
-  * панель ресурсов скрыта: она показывает CPU/GPU/очередь ComfyUI, а
-    монитор Studio привязан к порту ComfyUI;
+  * в классическом интерфейсе панель ресурсов скрыта;
   * СКАЧИВАНИЕ ФАЙЛОВ. Gradio отдаёт результат (готовый кавер, голос) как
     обычную загрузку, а QWebEngineView без обработчика downloadRequested
     такие загрузки молча отменяет -- кнопка «скачать» в интерфейсе RVC
@@ -36,9 +35,7 @@ class RvcBrowserPage(BrowserPage):
     SETTINGS_TOOLTIP = "Вернуться к настройкам, не останавливая Ultimate RVC"
     STOP_TOOLTIP = "Остановить процесс Ultimate RVC"
 
-    def __init__(self, loc=None, parent=None):
-        super().__init__(loc, parent)
-        self.resource_bar.setVisible(False)
+    LEGACY_RESOURCES = False
 
     def _on_profile_created(self, profile):
         # БЕЗ HTTP-кэша. Оба режима RVC (приложение Studio и оригинальный

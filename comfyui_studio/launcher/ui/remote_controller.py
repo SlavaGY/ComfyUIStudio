@@ -86,6 +86,7 @@ class RemoteController(QObject):
         # spawn берётся лениво, чтобы подмена controller._spawn в тестах
         # действовала и здесь.
         self._ready_probe = BackgroundTask(self, spawn=lambda fn: self._spawn(fn))
+        self._pc_status_push = BackgroundTask(self, spawn=lambda fn: self._spawn(fn))
         self._result_ready.connect(self._run_callback)
         self._app_log_path = Path(REMOTE_APPS_LOG_PATH)
         self._app_log_inode = None
@@ -127,6 +128,27 @@ class RemoteController(QObject):
     def is_running(self):
         return self.process is not None and self.process.is_running()
 
+    def monitored_comfy_port(self):
+        return self.process.comfy_port if self.is_running() else None
+
+    def publish_pc_status(self, stats):
+        proc = self.process
+        if proc is None or not proc.is_running():
+            return
+        snapshot = dict(stats)
+        self._pc_status_push.run(
+            lambda: call_local_api(
+                proc.port, "POST", "/api/v1/remote/internal/pc-status", snapshot,
+                timeout=1.0, headers={"X-Studio-Telemetry": proc.telemetry_key},
+            ),
+            self._on_pc_status_pushed,
+        )
+
+    @staticmethod
+    def _on_pc_status_pushed(_result, error):
+        if error is not None:
+            log.debug("Снимок состояния ПК не отправлен: %s", error)
+
     # -- запуск / остановка / готовность ----------------------------------
 
     def start(self):
@@ -167,6 +189,7 @@ class RemoteController(QObject):
             self.process = None
         self._inflight.clear()  # ответы уже летящих запросов станут устаревшими
         self._ready_probe.cancel()
+        self._pc_status_push.cancel()
         if self._ssh_worker is not None:
             self._ssh_worker = None
             self._ssh_proc = None

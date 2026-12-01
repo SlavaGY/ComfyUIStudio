@@ -42,10 +42,14 @@ comfy_launcher.stop_comfyui()/app_launcher.stop_imagine()) -- не просто
 from __future__ import annotations
 
 import asyncio
+from html import escape
 
-from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse
 
+from ...shared_theme import read_appearance
+from ...studio_appearance import INTERFACE_MODES, LEGACY, UI_ASSETS
+from ...web_common import static_dir
 from ..apps_registry import RemoteApp, list_all_apps
 from ..proxy_auth import resolve_device_and_token, set_token_cookie
 
@@ -64,12 +68,14 @@ _UNAUTHORIZED_HTML = """<!DOCTYPE html>
 
 def _render_tile(app: RemoteApp) -> str:
     status = app.status_fn() if app.status_fn else "stopped"
+    name = escape(app.name)
+    app_id = escape(app.id)
     if status == "running":
-        return f'<a class="tile" href="{app.path}">{app.name}</a>\n'
+        return f'<a class="tile" data-app-id="{app_id}" href="{escape(app.path)}">{name}</a>\n'
     if status == "starting":
         return (
-            f'<div class="tile tile-pending" data-app-id="{app.id}" data-app-status="starting">'
-            f'{app.name} <span class="hint">запускается…</span></div>\n'
+            f'<div class="tile tile-pending" data-app-id="{app_id}" data-app-status="starting">'
+            f'{name} <span class="hint">запускается…</span></div>\n'
         )
     if app.start_fn is not None:
         # НОВОЕ (автозапуск ComfyUI): если предыдущая попытка запуска
@@ -81,47 +87,72 @@ def _render_tile(app: RemoteApp) -> str:
         # кнопкой, а не молча предлагаем нажать "Запустить" заново без
         # объяснения, что пошло не так в прошлый раз.
         error = app.error_fn() if app.error_fn else None
-        error_html = f'<div class="tile-error">{error}</div>' if error else ""
+        error_html = f'<div class="tile-error">{escape(error)}</div>' if error else ""
         return (
-            f'<button class="tile tile-startable" data-app-id="{app.id}" '
-            f'onclick="startApp(this)">{app.name} <span class="hint">запустить</span></button>\n'
+            f'<button class="tile tile-startable" data-app-id="{app_id}" '
+            f'onclick="startApp(this)">{name} <span class="hint">запустить</span></button>\n'
             f'{error_html}\n'
         )
     # Зарегистрировано только для отображения статуса -- запускать
     # с телефона пока нечем (см. RemoteApp.start_fn), и оно сейчас не
     # запущено -- честно показываем как недоступное, без действия.
-    return f'<div class="tile tile-disabled">{app.name} <span class="hint">недоступно</span></div>\n'
+    return f'<div class="tile tile-disabled">{name} <span class="hint">недоступно</span></div>\n'
+
+
+def _render_pc_fields() -> str:
+    return "".join(
+        f'<div><dt>{label}</dt><dd id="pc-{name}">—</dd></div>'
+        for name, label in (
+            ("cpu", "CPU"), ("ram", "RAM"), ("gpu", "Видеокарта"), ("gpu-util", "Нагрузка GPU"),
+            ("gpu-temp", "Температура GPU"), ("vram", "VRAM"), ("running", "Выполняется"),
+            ("pending", "Ожидает"), ("completed", "Готово за сессию"), ("eta", "Осталось (ETA)"),
+        )
+    )
 
 
 def _render_home_html(apps: list[RemoteApp], token: str) -> str:
+    appearance = read_appearance()
+    theme = escape(appearance["theme"] or "GitHub Dark")
+    motion = "on" if appearance["motion"] else "off"
+    active_mode = appearance["interface"]
+    interface_attr = f' data-interface="{active_mode}"' if active_mode != LEGACY else ""
     if apps:
         tiles = "".join(_render_tile(app) for app in apps)
     else:
         tiles = '<p class="empty">Нет зарегистрированных приложений.</p>'
+    modes = "".join(
+        f'<option value="{mode}"{" selected" if mode == active_mode else ""}>{label}</option>'
+        for mode, label in INTERFACE_MODES.items()
+    )
 
     # window.__REMOTE_TOKEN__ -- см. §0.3, вариант 2 (используется и
     # проксируемым JS-фронтендом Imagine для WS, и теперь этой же
     # страницей для запроса запуска приложений, см. startApp() ниже).
     return f"""<!DOCTYPE html>
-<html lang="ru">
+<html lang="ru" data-theme="{theme}" data-studio-motion="{motion}"{interface_attr}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ComfyUI Studio</title>
+<link rel="stylesheet" href="/remote/ui/themes.css">
+<link rel="stylesheet" href="/remote/ui/studio_themes.css">
+<link rel="stylesheet" href="/remote/ui/home.css">
+<script src="/remote/ui/background_poll.js" defer></script>
+<script src="/remote/ui/home.js" defer></script>
 <style>
-  body {{ font-family: sans-serif; background:#111; color:#eee; margin:0; padding:2rem; }}
+  body {{ font-family: sans-serif; background:var(--bg, #111); color:var(--text, #eee); margin:0; padding:2rem; }}
   h1 {{ font-size:1.3rem; font-weight:600; }}
   .tile {{ display:block; width:100%; box-sizing:border-box; text-align:left;
-           padding:1.25rem; margin-bottom:1rem; background:#222; border:none;
-           border-radius:.5rem; color:#fff; text-decoration:none; font-size:1.1rem;
+           padding:1.25rem; margin-bottom:1rem; background:var(--bg-panel, #222); border:none;
+           border-radius:.5rem; color:var(--text, #fff); text-decoration:none; font-size:1.1rem;
            font-family:inherit; }}
-  .tile:active {{ background:#333; }}
+  .tile:active {{ background:var(--bg-raised, #333); }}
   .tile-startable {{ cursor:pointer; }}
-  .tile-pending, .tile-disabled {{ color:#aaa; }}
+  .tile-pending, .tile-disabled {{ color:var(--text-muted, #aaa); }}
   .tile-error {{ color:#e5484d; font-size:.85rem; margin:-.75rem 0 1rem; padding:0 .25rem; }}
-  .hint {{ color:#999; font-size:.85rem; }}
-  .empty {{ color:#999; }}
-  .server-actions {{ margin-top:2rem; padding-top:1rem; border-top:1px solid #333; }}
+  .hint {{ color:var(--text-muted, #999); font-size:.85rem; }}
+  .empty {{ color:var(--text-muted, #999); }}
+  .server-actions {{ margin-top:2rem; padding-top:1rem; border-top:1px solid var(--border, #333); }}
   .tile-danger {{ background:transparent; border:1px solid #e5484d; color:#e5484d;
                    cursor:pointer; }}
   .tile-danger:active {{ background:#2a1616; }}
@@ -130,15 +161,63 @@ def _render_home_html(apps: list[RemoteApp], token: str) -> str:
 <script>window.__REMOTE_TOKEN__ = {token!r};</script>
 </head>
 <body>
-<h1>ComfyUI Studio</h1>
+<header class="home-header">
+  <h1>ComfyUI Studio</h1>
+  <a class="appearance-link" href="#appearance" id="appearance-link">Внешний вид</a>
+</header>
+<main class="home-main">
+<details id="appearance" class="appearance">
+  <summary>Внешний вид</summary>
+  <label for="home-interface">Интерфейс Studio</label>
+  <select id="home-interface" disabled>{modes}</select>
+  <p class="appearance-hint">Оформление задаётся в настройках лаунчера на ПК.</p>
+  <label class="motion-setting"><input type="checkbox" id="home-motion" checked> Анимации новых интерфейсов</label>
+</details>
+<section id="workspace" class="modern glass-only">
+  <div class="workspace-copy">
+    <p>Рабочая станция</p>
+    <h2>Город под стеклом</h2>
+    <a class="station-link" href="#pc-status"><span class="signal" aria-hidden="true"></span><span id="station-link-text">Состояние ПК</span></a>
+  </div>
+</section>
+<section id="terminal" class="modern terminal-only" aria-labelledby="terminal-title">
+  <h2 id="terminal-title">Терминал Studio</h2>
+  <ol id="station-log" aria-label="Журнал событий станции"></ol>
+</section>
+<section id="tools">
+<h2 class="modern">Инструменты</h2>
 <div id="tiles">
 {tiles}
 </div>
+</section>
+<section id="pc-status" class="modern" aria-labelledby="pc-status-title">
+  <header>
+    <h2 id="pc-status-title">Состояние ПК</h2>
+    <p id="pc-connection" data-state="loading" aria-live="polite"><span class="pc-radar" aria-hidden="true"></span><span id="pc-connection-text">Подключение к ПК…</span></p>
+  </header>
+  <ul id="pc-diagnostics" aria-label="Диагностика">
+    <li id="pc-check-pc" data-ready="false"><span aria-hidden="true">○</span> Связь с ПК</li>
+    <li id="pc-check-comfy" data-ready="false"><span aria-hidden="true">○</span> ComfyUI</li>
+    <li id="pc-check-history" data-ready="false"><span aria-hidden="true">○</span> История очереди</li>
+  </ul>
+  <dl id="pc-metrics">{_render_pc_fields()}</dl>
+  <div id="pc-steps" hidden>
+    <div id="pc-chip" class="studio-step-chip" aria-hidden="true"><div class="studio-step-chip__body"><span id="pc-chip-percent"></span></div></div>
+    <div id="pc-step-label"></div>
+    <progress id="pc-step-progress" class="studio-step-progress" aria-label="Шаги генерации" value="0" max="100"></progress>
+  </div>
+</section>
 <div class="server-actions">
   <button id="stopServerBtn" class="tile tile-danger" onclick="stopServer()">
     Выключить сервер <span class="hint" id="stopServerHint"></span>
   </button>
 </div>
+</main>
+<nav class="modern home-nav" aria-label="Разделы Studio">
+  <a href="#tools">Инструменты</a>
+  <a href="#pc-status">Состояние ПК</a>
+  <a href="#appearance">Внешний вид</a>
+</nav>
 <script>
 // Кнопка "Запустить" -- POST /apps/{{id}}/start с Bearer-заголовком
 // (обычный fetch умеет заголовки, в отличие от WS-хендшейка), затем
@@ -153,6 +232,7 @@ def _render_home_html(apps: list[RemoteApp], token: str) -> str:
 async function startApp(button) {{
     const appId = button.dataset.appId;
     button.disabled = true;
+    button.dataset.appStatus = 'starting';
     button.querySelector('.hint').textContent = 'запускается…';
     try {{
         const resp = await fetch('/api/v1/remote/apps/' + appId + '/start', {{
@@ -168,11 +248,13 @@ async function startApp(button) {{
                 // тело не JSON -- оставляем общий текст выше
             }}
             button.disabled = false;
+            delete button.dataset.appStatus;
             button.querySelector('.hint').textContent = detail;
             return;
         }}
     }} catch (e) {{
         button.disabled = false;
+        delete button.dataset.appStatus;
         button.querySelector('.hint').textContent = 'нет соединения, повторите';
         return;
     }}
@@ -269,6 +351,24 @@ async function stopServer() {{
 </script>
 </body>
 </html>"""
+
+
+@router.get("/remote/ui/{asset}", include_in_schema=False)
+def home_asset(asset: str) -> FileResponse:
+    assets = {
+        "home.css": (UI_ASSETS / "home.css", "text/css"),
+        "home.js": (UI_ASSETS / "home.js", "text/javascript"),
+        "city.png": (UI_ASSETS / "city.png", "image/png"),
+        "themes.css": (static_dir("imagine_pony") / "css" / "themes.css", "text/css"),
+        "studio_themes.css": (static_dir("web_common") / "css" / "studio_themes.css", "text/css"),
+        "background_poll.js": (static_dir("web_common") / "js" / "background_poll.js", "text/javascript"),
+    }
+    if asset not in assets:
+        raise HTTPException(404)
+    path, mime = assets[asset]
+    return FileResponse(
+        path, media_type=mime, headers={"Cache-Control": "no-cache"}
+    )
 
 
 @router.get("/", response_class=HTMLResponse)

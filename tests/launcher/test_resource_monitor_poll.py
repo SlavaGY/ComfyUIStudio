@@ -180,6 +180,20 @@ def test_poll_with_running_comfy_adds_queue_keys(h):
     assert stats["queue_eta_seconds"] == 0.0  # в очереди ничего нет -> 0.0, не None
 
 
+def test_monitor_reports_queue_from_comfy_started_by_remote(h):
+    h.monitor._discover_port = lambda: 8188
+    h.api.queue = _queue(running_ids=["first"])
+    h.api.history_ids = {"old"}
+    assert h.poll()["queue_running"] == 1
+
+    h.api.queue = None
+    assert "queue_running" not in h.poll()
+
+    h.api.queue = _queue()
+    h.api.history_ids = {"new-session-previous-result"}
+    assert h.poll()["queue_completed_session"] == 0
+
+
 def test_poll_http_failure_keeps_port_known_but_omits_queue_keys(h):
     h.port = 8188
     h.api.queue = None  # ComfyUI запущен, но /queue не ответил

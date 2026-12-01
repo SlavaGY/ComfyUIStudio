@@ -119,7 +119,8 @@ def test_phone_upload_edit_status_and_result_keep_proxy_prefix(phone, count):
     page = client.get("/apps/ieditor/?token=" + token)
     assert "window.__REMOTE_TOKEN__" in page.text
     assert 'href="studio-style/css/style.css' in page.text
-    for path in ("js/app.js", "common/js/i18n_engine.js", "studio-style/css/themes.css"):
+    assert 'src="common/js/tool_resources.js?v=' in page.text
+    for path in ("js/app.js", "common/js/i18n_engine.js", "common/js/tool_resources.js", "studio-style/css/themes.css"):
         assert client.get("/apps/ieditor/" + path).status_code == 200
     images = []
     for index in range(count):
@@ -128,6 +129,13 @@ def test_phone_upload_edit_status_and_result_keep_proxy_prefix(phone, count):
         images.append(response.json()["image"])
     queued = client.post("/apps/ieditor/api/generate", json={"prompt": "Change the circle to green", "images": images})
     assert queued.status_code == 200, queued.text
+    assert queued.json()["input_images"] == images
+    assert queued.json()["image_count"] == count
+    # Inputs reopen through the same authenticated proxy, with no new upload.
+    for source in images:
+        filename = source.rsplit("/", 1)[1]
+        reopened = client.get("/apps/ieditor/api/image", params={"filename": filename, "subfolder": "ieditor", "type": "input"})
+        assert reopened.status_code == 200 and reopened.content == PNG
     graph = comfy.queue_prompt.call_args.args[0]
     assert len([node for node in graph.values() if node["class_type"] == "LoadImage"]) == count
     status = client.get(f"/apps/ieditor/api/generate/{JOB}/status").json()
@@ -135,6 +143,13 @@ def test_phone_upload_edit_status_and_result_keep_proxy_prefix(phone, count):
     result = client.get("/apps/ieditor/" + status["images"][0]["url"])
     assert result.status_code == 200 and result.content == PNG
     assert result.headers["content-type"] == "image/png"
+    # Remote uses the same durable archive and restore route as the desktop.
+    assert len(list(config_store.sources_dir().iterdir())) == 1
+    restored = client.post(f"/apps/ieditor/api/jobs/{JOB}/restore")
+    assert restored.status_code == 200, restored.text
+    assert restored.json()["prompt"] == "Change the circle to green"
+    assert [source["image"] for source in restored.json()["images"]] == images
+    assert len(list(config_store.sources_dir().iterdir())) == 1
 
 
 def test_start_reuses_desktop_editor_instead_of_creating_duplicate(monkeypatch):

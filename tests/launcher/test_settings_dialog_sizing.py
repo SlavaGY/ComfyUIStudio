@@ -140,3 +140,23 @@ def test_dialog_can_be_made_small_without_pages_forcing_it_big(dialog, qapp):
     qapp.processEvents()
     assert dialog.width() <= mod.MIN_DIALOG_SIZE.width() + 2
     assert dialog.height() <= mod.MIN_DIALOG_SIZE.height() + 2
+
+
+def test_settings_appearance_switches_while_dialog_is_open(dialog, qapp):
+    from comfyui_studio.studio_appearance import BLACK_TERMINAL, GLASS_CITY, LEGACY
+
+    dialog.show()
+    combo = dialog.general_page.interface_combo
+
+    combo.setCurrentIndex(combo.findData(BLACK_TERMINAL))
+    assert '"Consolas"' in dialog.styleSheet()
+    assert "#a5e3cc" in dialog.styleSheet()
+    assert dialog.isVisible()
+
+    combo.setCurrentIndex(combo.findData(GLASS_CITY))
+    assert '"Segoe UI"' in dialog.styleSheet()
+    assert "#82f4f1" in dialog.styleSheet()
+
+    combo.setCurrentIndex(combo.findData(LEGACY))
+    assert dialog.styleSheet() == ""
+    assert dialog.isVisible()

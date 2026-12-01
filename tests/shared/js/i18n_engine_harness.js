@@ -203,6 +203,18 @@ test("polling picks up a change made in Studio while the page is open", async ()
   assert.strictEqual(env.events[0].detail.language, "en");
 });
 
+test("open tools adopt both launcher modes and restore the classic palette", async () => {
+  const env = makeEnv({ prefs: { theme: "Nord" } });
+  const I18N = create(env);
+  await I18N.init();
+  for (const theme of ["Glass City", "Black Terminal", "Nord"]) {
+    env.state.prefs = { theme };
+    await env.timers[0].fn();
+    assert.strictEqual(I18N.getTheme(), theme);
+  }
+  assert.ok(env.fetchCalls.every(call => !call.init || call.init.method !== "PUT"));
+});
+
 // Реальные словари приложений поверх общего движка: файл словаря выполняется
 // в том же контексте, что и страница (движок -> i18n.js).
 for (const spec of process.argv.slice(3)) {

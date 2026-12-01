@@ -18,6 +18,17 @@ def connection():
     }
 
 
+def sources_dir():
+    # Read on demand so a folder selected in Studio applies without restarting
+    # IEditor, including an instance started by Remote.
+    from comfyui_studio.launcher.core.constants import CONFIG_PATH
+
+    data = load_json(CONFIG_PATH).data
+    settings = data.get("ieditor", {}) if isinstance(data, dict) else {}
+    chosen = settings.get("sources_dir", "") if isinstance(settings, dict) else ""
+    return Path(chosen).expanduser().resolve() if chosen else (DATA_DIR / "sources").resolve()
+
+
 def load_state():
     with _lock:
         data = load_json(DATA_DIR / "state.json").data
@@ -40,7 +51,7 @@ def remember_job(job):
         path = DATA_DIR / "jobs.json"
         data = load_json(path, expected_type=list).data
         jobs = data if isinstance(data, list) else []
-        atomic_write_json(path, [job, *jobs][:30])
+        atomic_write_json(path, [job, *jobs])
 
 
 def save_result(prompt_id, result):

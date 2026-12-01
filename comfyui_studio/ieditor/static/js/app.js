@@ -5,8 +5,9 @@
   const slots = [null, null];
   const uploads = [null, null];
   const jobs = [];
-  let selected = null, online = false, submitting = false, saveTimer, toastTimer;
+  let selected = null, online = false, submitting = false, restoring = false, saveTimer, toastTimer;
   let saveChain = Promise.resolve();
+  let historyView;
 
   async function api(path, options = {}) {
     const response = await fetch(path, { signal: AbortSignal.timeout(60000), ...options });
@@ -48,11 +49,17 @@
     }, 400);
   }
   function updateButton() {
-    const busy = uploads.some(Boolean);
+    const busy = restoring || uploads.some(Boolean);
     $("generate").disabled = !online || busy || submitting || !slots[0] || !$("prompt").value.trim();
     $("generate").textContent = busy ? t("Загрузка изображения…") : submitting ? t("Отправка…") : t("Обработать изображение");
     $("imageCount").textContent = `${slots.filter(Boolean).length} / 2`;
     $("seed").disabled = $("randomSeed").checked;
+    for (let index = 0; index < 2; index++) {
+      $("file" + index).disabled = restoring;
+      $("remove" + index).disabled = restoring;
+    }
+    $("restoreInputs").disabled = busy || !selected?.input_images?.length;
+    $("restoreInputs").textContent = t(restoring ? "Восстановление исходников…" : "Перенести исходники и промпт в форму");
   }
   function inputUrl(ref) {
     const slash = ref.lastIndexOf("/");
@@ -67,8 +74,9 @@
     $("preview" + index).hidden = !slot;
     $("empty" + index).hidden = Boolean(slot);
     $("remove" + index).hidden = !slot || busy;
-    if (slot) $("preview" + index).src = slot.url;
-    else $("preview" + index).removeAttribute("src");
+    if (slot) {
+      if ($("preview" + index).getAttribute("src") !== slot.url) $("preview" + index).src = slot.url;
+    } else $("preview" + index).removeAttribute("src");
     $("caption" + index).textContent = busy ? t("Загрузка изображения…") : slot ? slot.name || t("Изображение загружено") : index === 0 ? t("PNG, JPEG, WebP, GIF · до 32 МБ") : t("Одежда, стиль, предмет или другой образец");
     updateButton();
   }
@@ -96,6 +104,7 @@
     }
   }
   async function uploadFiles(index, files) {
+    if (restoring) return;
     if (!files.length) return;
     if (files.length > 2) { showError(t("Можно прикрепить не больше двух изображений")); return; }
     try {
@@ -138,36 +147,95 @@
     }
   }
   function renderHistory() {
-    $("history").replaceChildren();
     $("historyCount").textContent = jobs.length ? String(jobs.length) : "";
-    for (const job of jobs) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "history-item" + (job === selected ? " selected" : "");
-      button.title = job.prompt || statusLabel(job);
-      button.setAttribute("aria-label", `${statusLabel(job)}. ${job.prompt || ""}`);
-      if (job.images?.[0]) {
-        const image = document.createElement("img");
-        image.src = job.images[0].url; image.alt = ""; image.loading = "lazy";
-        button.append(image);
-      } else {
-        const placeholder = document.createElement("span");
-        placeholder.className = "history-placeholder"; placeholder.textContent = statusLabel(job);
-        button.append(placeholder);
-      }
-      const caption = document.createElement("span");
-      caption.className = "history-caption";
-      caption.textContent = `${new Date(job.created_at * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})} · ${job.image_count} ${t("реф.")}`;
-      button.append(caption);
-      button.addEventListener("click", () => { selected = job; renderResult(); renderHistory(); });
-      $("history").append(button);
-    }
+    historyView ??= window.createEditorHistory($("history"), {
+      statusLabel,
+      onSelect(job) { selected = job; renderResult(); renderHistory(); },
+    });
+    historyView.render(jobs, selected);
   }
-  function renderResult() {
+  function renderGenerationInfo() {
+    const job = selected;
+    if (!job) return;
+    const details = $("generationDetails");
+    details.replaceChildren();
+    function detail(label, value) {
+      if (value === undefined || value === null) return;
+      const term = document.createElement("dt"), description = document.createElement("dd");
+      term.textContent = t(label); description.textContent = String(value);
+      details.append(term, description);
+    }
+    detail("Создано", new Date(job.created_at * 1000).toLocaleString());
+    if (job.completed_at) detail("Завершено", new Date(job.completed_at * 1000).toLocaleString());
+    detail("Статус", statusLabel(job));
+    detail("Исходных изображений", job.image_count);
+    detail("Сид", job.seed);
+    const params = job.parameters || {};
+    for (const [label, key] of [["Шаги", "steps"], ["CFG", "cfg"], ["Сэмплер", "sampler_name"],
+      ["Разрешение (МП)", "megapixels"], ["Модель", "model"], ["Кодировщик текста", "text_encoder"], ["VAE", "vae"]]) {
+      detail(label, params[key]);
+    }
+    detail("ID генерации", job.prompt_id);
+    if (job.error) detail("Ошибка обработки", job.error);
+    $("generationPrompt").textContent = job.prompt || t("Нет сохранённого промпта");
+    const sources = $("generationSources");
+    const sourceKey = JSON.stringify([job.prompt_id, job.input_images, I18N.getLanguage()]);
+    if (sources.dataset.key !== sourceKey) {
+      $("restoreError").hidden = true;
+      sources.dataset.key = sourceKey;
+      sources.replaceChildren();
+      for (const [index, ref] of (job.input_images || []).entries()) {
+        const button = document.createElement("button"), image = document.createElement("img");
+        const caption = document.createElement("span");
+        const label = t(index === 0 ? "Исходное изображение" : "Второе изображение");
+        button.type = "button"; button.className = "generation-source";
+        button.setAttribute("aria-label", t("Открыть: {name}", {name: label}));
+        image.src = inputUrl(ref); image.alt = label; image.loading = "lazy";
+        caption.textContent = label;
+        button.append(image, caption);
+        button.addEventListener("click", () => openImage(inputUrl(ref), label));
+        image.addEventListener("error", () => {
+          image.hidden = true; caption.textContent = `${label}: ${t("Изображение недоступно")}`;
+          button.disabled = true;
+        });
+        sources.append(button);
+      }
+      if (!job.input_images?.length) sources.textContent = t("В этой старой записи сохранено только количество изображений.");
+    }
+    updateButton();
+  }
+  function openImage(url, label) {
+    $("largeImage").src = url;
+    $("largeImage").alt = label;
+    $("imageDialog").showModal();
+  }
+  async function restoreInputs() {
+    const job = selected;
+    if (!job?.input_images?.length || restoring || uploads.some(Boolean)) return;
+    restoring = true; updateButton();
+    $("restoreError").hidden = true;
+    try {
+      const restored = await api(`api/jobs/${job.prompt_id}/restore`, {method: "POST"});
+      // Update both slots together only after every source has been restored.
+      slots[0] = restored.images[0] || null;
+      slots[1] = restored.images[1] || null;
+      $("prompt").value = restored.prompt;
+      renderSlot(0); renderSlot(1); saveForm(); showError("");
+      $("infoDialog").close();
+      $("prompt").focus();
+      toast(t("Исходники и промпт перенесены в форму"));
+    } catch (error) {
+      $("restoreError").textContent = error.message; $("restoreError").hidden = false;
+    }
+    finally { restoring = false; updateButton(); }
+  }
+  function renderResult(reveal = false) {
     const job = selected;
     $("resultImageButton").setAttribute("aria-label", t("Результат"));
     $("resultImage").alt = t("Результат");
-    $("largeImage").alt = t("Результат");
+    $("resultInfo").hidden = !job;
+    $("restoreInputs").disabled = restoring || uploads.some(Boolean) || !job?.input_images?.length;
+    $("resultInfo").setAttribute("aria-label", t("Информация о генерации"));
     const done = job?.state === "done" && job.images?.length;
     const failed = job && ["error", "cancelled"].includes(job.state);
     $("resultEmpty").hidden = Boolean(job);
@@ -179,30 +247,39 @@
     $("jobInfo").textContent = job ? statusLabel(job) : "";
     if (job && !done && !failed) $("progressText").textContent = statusLabel(job);
     if (done) {
-      $("resultImage").src = job.images[0].url;
+      const image = $("resultImage");
+      if (image.getAttribute("src") !== job.images[0].url) {
+        image.src = job.images[0].url;
+        if (reveal) window.studioRevealPreview?.(image);
+      }
       $("downloadResult").href = job.images[0].url;
       $("downloadResult").download = job.images[0].filename || "IEditor.png";
       $("resultSeed").textContent = `${t("Сид")}: ${job.seed}`;
     }
     updateElapsed();
+    if ($("infoDialog").open) renderGenerationInfo();
   }
   function updateElapsed() {
-    if (selected) $("elapsed").textContent = t("Прошло {n} с", {n: Math.max(0, Math.floor(Date.now() / 1000 - selected.created_at))});
+    if (selected) $("elapsed").textContent = t("Прошло {n} с", {n: Math.max(0, Math.floor((selected.completed_at || Date.now() / 1000) - selected.created_at))});
   }
   async function refreshJobs() {
-    let failed = false, changed = false;
+    let failed = false, changed = false, completed = null;
     await Promise.all(jobs.filter((job) => !["done", "error", "cancelled"].includes(job.state)).map(async (job) => {
       try {
         const result = await api(`api/generate/${job.prompt_id}/status`);
+        if (job.connectionError) changed = true;
         job.connectionError = false;
         if (result.state === "unknown") {
           job.unknownSince ??= Date.now();
           if (Date.now() - job.unknownSince > 20000) Object.assign(result, {state: "error", error: t("Задание больше не найдено в ComfyUI. Запустите обработку повторно.")});
         } else delete job.unknownSince;
-        Object.assign(job, result); changed = true;
-      } catch (error) { job.connectionError = true; failed = true; }
+        if (Object.entries(result).some(([key, value]) => JSON.stringify(job[key]) !== JSON.stringify(value))) {
+          if (job === selected && result.state === "done") completed = job;
+          Object.assign(job, result); changed = true;
+        }
+      } catch (error) { if (!job.connectionError) changed = true; job.connectionError = true; failed = true; }
     }));
-    if (changed || failed) { renderResult(); renderHistory(); }
+    if (changed) { renderResult(completed === selected && completed !== null); renderHistory(); }
     return !failed;
   }
   async function refreshStatus() {
@@ -222,7 +299,6 @@
     try {
       const job = await api("api/generate", {method: "POST", ...jsonBody(formData())});
       job.state = "pending"; jobs.unshift(job); selected = job;
-      if (jobs.length > 30) jobs.length = 30;
       $("seed").value = String(job.seed); saveForm(); renderResult(); renderHistory();
       void refreshJobs();
     } catch (error) { showError(error.message); }
@@ -254,10 +330,14 @@
       finally { $("freeMemory").disabled = false; }
     });
     $("resultImageButton").addEventListener("click", () => {
-      $("largeImage").src = $("resultImage").src; $("imageDialog").showModal();
+      openImage($("resultImage").src, t("Результат"));
     });
     $("closeDialog").addEventListener("click", () => $("imageDialog").close());
     $("imageDialog").addEventListener("click", (event) => { if (event.target === $("imageDialog")) $("imageDialog").close(); });
+    $("resultInfo").addEventListener("click", () => { renderGenerationInfo(); $("infoDialog").showModal(); });
+    $("closeInfoDialog").addEventListener("click", () => $("infoDialog").close());
+    $("infoDialog").addEventListener("click", (event) => { if (event.target === $("infoDialog")) $("infoDialog").close(); });
+    $("restoreInputs").addEventListener("click", () => { void restoreInputs(); });
     $("reuseResult").addEventListener("click", async () => {
       const result = selected?.images?.[0];
       if (!result) return;
@@ -293,7 +373,12 @@
     await refreshStatus();
     window.createBackgroundPoll(refreshStatus, 6000);
     window.createBackgroundPoll(refreshJobs, 2000, {immediate: true});
-    setInterval(updateElapsed, 1000);
+    let historyDay = new Date().toDateString();
+    setInterval(() => {
+      updateElapsed();
+      const day = new Date().toDateString();
+      if (day !== historyDay) { historyDay = day; renderHistory(); }
+    }, 1000);
   }
   document.addEventListener("imagine:languagechange", () => {
     renderSlot(0); renderSlot(1); renderResult(); renderHistory(); void refreshStatus();

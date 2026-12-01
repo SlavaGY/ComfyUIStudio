@@ -39,7 +39,7 @@ def test_ports_enabled_regardless_of_selected_mode(make):
     page = make(interface="comfyui", imagine_pony={"port": 7890})
     assert page.imagine_port_spin.isEnabled() and page.pony_port_spin.isEnabled()
     out = page.collect()
-    assert out["ieditor"] == {"port": 7865}
+    assert out["ieditor"]["port"] == 7865
     assert out["imagine_pony"] == {"port": 7890}
     assert out["imagine"]["port"] == page.imagine_port_spin.value()
 

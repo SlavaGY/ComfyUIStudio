@@ -274,6 +274,17 @@ class ThemeManager(BaseThemeManager):
     def extra_palette(self, theme_name: str) -> dict[str, str]:
         """Даёт доступ к сырым цветам темы — нужно виджетам, которые красят
         себя программно (не через QSS), например индивидуальные ярлыки."""
+        from comfyui_studio.themes.studio_style import palette_for_theme
+
+        if palette := palette_for_theme(theme_name):
+            return {
+                **EXTRA_PALETTE["GitHub Dark"],
+                "bg": palette.background, "panel_bg": palette.panel, "entry_bg": palette.background,
+                "hover_bg": palette.selected, "border": palette.border, "fg": palette.text,
+                "muted_fg": palette.muted, "accent": palette.accent,
+                "accent_fg": palette.background, "select_bg": palette.selected,
+                "select_fg": palette.text,
+            }
         return EXTRA_PALETTE.get(theme_name, EXTRA_PALETTE[DEFAULT_THEME])
 
     def supplemental_qss(self, theme_name: str) -> str:

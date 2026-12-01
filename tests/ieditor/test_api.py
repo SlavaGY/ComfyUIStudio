@@ -77,7 +77,7 @@ def test_unknown_jobs_are_not_claimed_from_another_apps_comfy_history(env):
     comfy.get_history.assert_not_called()
 
 
-def test_upload_goes_to_comfy_with_unique_name_and_input_subfolder(env, monkeypatch):
+def test_upload_reuses_content_addressed_input_across_filenames(env, monkeypatch):
     client, _ = env
     captured = []
 
@@ -86,16 +86,44 @@ def test_upload_goes_to_comfy_with_unique_name_and_input_subfolder(env, monkeypa
         captured.append(payload)
         assert request.url.path == "/upload/image"
         assert b'name="subfolder"\r\n\r\nieditor' in payload
+        assert b'name="overwrite"\r\n\r\ntrue' in payload
         name = payload.split(b'filename="', 1)[1].split(b'"', 1)[0].decode()
         return httpx.Response(200, json={"name": name, "subfolder": "ieditor", "type": "input"})
 
     original = httpx.Client
     monkeypatch.setattr(main.httpx, "Client", lambda **kwargs: original(transport=httpx.MockTransport(handler)))
-    result = client.post("/api/upload-image", files={"file": ("untrusted-name.txt", b"\x89PNG\r\n\x1a\n" + b"a" * 20)} )
+    content = b"\x89PNG\r\n\x1a\n" + b"a" * 20
+    result = client.post("/api/upload-image", files={"file": ("untrusted-name.txt", content)})
     assert result.status_code == 200, result.text
     assert result.json()["image"].startswith("ieditor/ieditor_")
     assert result.json()["image"].endswith(".png")
-    assert len(captured) == 1
+    again = client.post("/api/upload-image", files={"file": ("renamed.png", content)})
+    assert again.json() == result.json()
+    different = client.post("/api/upload-image", files={"file": ("renamed.png", content + b"different")})
+    assert different.json()["image"] != result.json()["image"]
+    assert len(captured) == 3
+
+
+def test_job_log_keeps_inputs_and_effective_parameters_independently_of_form(env):
+    client, _ = env
+    job = submit(client)
+    assert job["input_images"] == [IMAGE]
+    assert job["parameters"]["seed"] == 42
+    assert job["parameters"]["steps"] == 4
+    assert job["parameters"]["model"]
+    client.put("/api/state", json={"prompt": "Another prompt", "images": []})
+    saved = client.get("/api/jobs").json()["jobs"][0]
+    assert saved == job
+    assert saved["prompt"] == "Make the cup blue"
+
+
+def test_history_does_not_discard_previous_days_after_thirty_jobs(env):
+    client, _ = env
+    for index in range(40):
+        config_store.remember_job({"prompt_id": str(index), "created_at": index * 86400})
+    saved = client.get("/api/jobs").json()["jobs"]
+    assert len(saved) == 40
+    assert saved[-1]["prompt_id"] == "0"
 
 
 def test_non_image_is_rejected(env):

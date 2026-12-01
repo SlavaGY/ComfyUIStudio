@@ -44,7 +44,8 @@ datas = [
     ('comfyui_studio/imagine_pony/assets', 'comfyui_studio/imagine_pony/assets'),
     ('comfyui_studio/ieditor/static', 'comfyui_studio/ieditor/static'),
     ('comfyui_studio/ieditor/assets', 'comfyui_studio/ieditor/assets'),
-    # Общая статика Imagine и Imagine Pony (js/i18n_engine.js, раздаётся по /common).
+    ('comfyui_studio/remote/static', 'comfyui_studio/remote/static'),
+    # Скрипты и палитры веб-инструментов Studio (раздаются по /common).
     ('comfyui_studio/web_common/static', 'comfyui_studio/web_common/static'),
     # Ultimate RVC (comfyui_studio/rvc/): приложение запускается питоном из venv
     # Ultimate RVC, а НЕ из этого exe, поэтому его исходники нужны на диске
@@ -59,6 +60,8 @@ datas = [
     ('comfyui_studio/__init__.py', 'rvc_app_src/comfyui_studio'),
     ('comfyui_studio/app_paths.py', 'rvc_app_src/comfyui_studio'),
     ('comfyui_studio/shared_theme.py', 'rvc_app_src/comfyui_studio'),
+    ('comfyui_studio/studio_appearance.py', 'rvc_app_src/comfyui_studio'),
+    ('comfyui_studio/web_common/static', 'rvc_app_src/comfyui_studio/web_common/static'),
     ('comfyui_studio/shared_language.py', 'rvc_app_src/comfyui_studio'),
     # shared_theme/shared_language импортируют jsonfile (атомарная запись)
     ('comfyui_studio/jsonfile.py', 'rvc_app_src/comfyui_studio'),
@@ -70,6 +73,7 @@ datas = [
 ]
 binaries = []
 hiddenimports = [
+    "comfyui_studio.manga.window",
     # comfyui_studio.imagine.__main__ — импортируется лениво внутри if в
     # main.py (диспетчеризация IMAGINE_CLI_FLAG), а сам он изнутри лениво
     # импортирует uvicorn/backend.main (см. его main()) — оба уровня лени

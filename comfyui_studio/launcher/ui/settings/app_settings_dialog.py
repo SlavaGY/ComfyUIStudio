@@ -47,6 +47,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from comfyui_studio.studio_appearance import LEGACY, interface_mode
+from comfyui_studio.themes.studio_style import studio_stylesheet
 from comfyui_studio.themes.theme_manager import ThemeManager
 
 from ...core.config import save_config
@@ -158,6 +160,8 @@ class AppSettingsDialog(QDialog):
             self.config = ConfigStore(initial=cfg, save=lambda c: save_config(c))
         cfg = self.config.cfg
         self.loc = loc
+        self.setObjectName("studioSettings")
+        self._interface_mode = LEGACY
         self.setWindowTitle(self._tr("Настройки ComfyUI Studio"))
         # Стартовый размер подгоняется под экран при первом показе (см.
         # showEvent); здесь только желаемый -- таблице истории нужно
@@ -179,7 +183,7 @@ class AppSettingsDialog(QDialog):
         self.stack = QStackedWidget()
         body.addWidget(self.stack, 1)
 
-        self.general_page = GeneralSettingsPage(cfg, theme_manager, loc, parent=self)
+        self.general_page = GeneralSettingsPage(cfg, theme_manager, loc, parent=self, store=self.config)
         self.comfyui_page = ComfyUISettingsPage(cfg, loc, parent=self)
         self.prompt_builder_page = PromptBuilderSettingsPage(loc, parent=self)
         # PromptVaultSettingsPage сама открывает свою настоящую SettingsWindow
@@ -255,6 +259,15 @@ class AppSettingsDialog(QDialog):
         self.close_btn.clicked.connect(self.close)
         close_row.addWidget(self.close_btn)
         outer.addLayout(close_row)
+
+        self.config.changed.connect(self._apply_interface_appearance)
+        self._apply_interface_appearance(cfg)
+
+    def _apply_interface_appearance(self, cfg):
+        mode = interface_mode(cfg.get("studio_interface"))
+        if mode != self._interface_mode:
+            self._interface_mode = mode
+            self.setStyleSheet(studio_stylesheet(mode, settings=True))
 
     def _add_section(self, title, page: QWidget):
         item = QTreeWidgetItem([title])

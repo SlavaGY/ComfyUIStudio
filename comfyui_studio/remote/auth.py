@@ -24,10 +24,7 @@ _UNAUTHORIZED = HTTPException(
 )
 
 
-async def require_device(authorization: str | None = Header(default=None)) -> str:
-    """FastAPI-зависимость -- возвращает device_id при успехе, иначе
-    бросает 401. Используется как Depends(require_device) в эндпоинтах,
-    доступных телефону (status/apps/queue -- см. routes/)."""
+def _bearer_device(authorization):
     if not authorization or not authorization.startswith("Bearer "):
         raise _UNAUTHORIZED
     token = authorization[len("Bearer "):].strip()
@@ -36,8 +33,19 @@ async def require_device(authorization: str | None = Header(default=None)) -> st
     device = find_device_by_token(token)
     if device is None or device.revoked:
         raise _UNAUTHORIZED
+    return device
+
+
+async def require_device(authorization: str | None = Header(default=None)) -> str:
+    """Проверяет токен сопряжённого устройства и обновляет last_seen."""
+    device = _bearer_device(authorization)
     touch_last_seen(device.device_id)
     return device.device_id
+
+
+async def require_monitoring_device(authorization: str | None = Header(default=None)) -> str:
+    """Проверяет отзыв токена при каждом опросе без постоянной записи на диск."""
+    return _bearer_device(authorization).device_id
 
 
 def resolve_device_from_token(token: str | None) -> str | None:

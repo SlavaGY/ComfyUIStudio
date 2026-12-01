@@ -179,6 +179,24 @@ class ComfyUISettingsPage(QWidget):
         self.ieditor_port_row_label = QLabel(self._tr("Порт IEditor:"))
         interface_form.addRow(self.ieditor_port_row_label, self.ieditor_port_spin)
 
+        sources_row = QHBoxLayout()
+        self.ieditor_sources_edit = QLineEdit(cfg.get("ieditor", {}).get("sources_dir", ""))
+        self.ieditor_sources_edit.setPlaceholderText(self._tr("По умолчанию — папка данных IEditor"))
+        self.ieditor_sources_edit.textChanged.connect(self._on_field_changed)
+        self.ieditor_sources_browse = QPushButton(self._tr("Обзор..."))
+        self.ieditor_sources_browse.clicked.connect(self._browse_ieditor_sources)
+        sources_row.addWidget(self.ieditor_sources_edit)
+        sources_row.addWidget(self.ieditor_sources_browse)
+        self.ieditor_sources_label = QLabel(self._tr("Исходники IEditor:"))
+        interface_form.addRow(self.ieditor_sources_label, sources_row)
+        self.ieditor_sources_hint = QLabel(self._tr(
+            "Общая папка для исходников с компьютера и Remote. Одинаковые файлы сохраняются один раз. "
+            "Новая папка применяется к новым файлам; прежние остаются на своих местах."
+        ))
+        self.ieditor_sources_hint.setWordWrap(True)
+        self.ieditor_sources_hint.setObjectName("mutedLabel")
+        interface_form.addRow(self.ieditor_sources_hint)
+
         root.addWidget(interface_box)
 
         # -- Arguments (бывший LaunchArgsDialog) ---------------------------
@@ -285,6 +303,13 @@ class ComfyUISettingsPage(QWidget):
         self._loading_fields = False
         self.changed.emit()
 
+    def _browse_ieditor_sources(self):
+        chosen = QFileDialog.getExistingDirectory(
+            self, self._tr("Выберите папку для исходников IEditor"), self.ieditor_sources_edit.text()
+        )
+        if chosen:
+            self.ieditor_sources_edit.setText(chosen)
+
     def validate(self):
         """Возвращает (ok, message) -- та же проверка, что раньше делал
         SettingsPage._on_launch() перед запуском."""
@@ -361,7 +386,11 @@ class ComfyUISettingsPage(QWidget):
                 "dev_mode": self.imagine_dev_mode_check.isChecked(),
             },
             "imagine_pony": {"port": self.pony_port_spin.value()},
-            "ieditor": {"port": self.ieditor_port_spin.value()},
+            "ieditor": {
+                **self.cfg.get("ieditor", {}),
+                "port": self.ieditor_port_spin.value(),
+                "sources_dir": self.ieditor_sources_edit.text().strip(),
+            },
             "launch_args": self.collect_launch_args(),
             "env_vars": self.collect_env_vars(),
         }
@@ -424,6 +453,13 @@ class ComfyUISettingsPage(QWidget):
         self.imagine_port_row_label.setText(self._tr("Порт Imagine:"))
         self.pony_port_row_label.setText(self._tr("Порт Imagine Pony:"))
         self.ieditor_port_row_label.setText(self._tr("Порт IEditor:"))
+        self.ieditor_sources_label.setText(self._tr("Исходники IEditor:"))
+        self.ieditor_sources_edit.setPlaceholderText(self._tr("По умолчанию — папка данных IEditor"))
+        self.ieditor_sources_browse.setText(self._tr("Обзор..."))
+        self.ieditor_sources_hint.setText(self._tr(
+            "Общая папка для исходников с компьютера и Remote. Одинаковые файлы сохраняются один раз. "
+            "Новая папка применяется к новым файлам; прежние остаются на своих местах."
+        ))
         self.imagine_dev_mode_check.setText(
             self._tr("Запускать Imagine в дев-режиме (редактирование каталога стилей)")
         )

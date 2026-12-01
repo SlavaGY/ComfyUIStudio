@@ -7,6 +7,8 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
 
+from ....studio_appearance import INTERFACE_THEMES, LEGACY
+from ....themes.studio_style import palette_for_theme
 from ...core.system_monitor import (
     NEUTRAL_CHIP_COLOR,
     QUEUE_ACTIVE_COLOR,
@@ -14,6 +16,7 @@ from ...core.system_monitor import (
     format_eta_seconds,
     level_color,
 )
+from .studio_motion import ChipProgress
 
 
 class ResourceBar(QWidget):
@@ -25,6 +28,9 @@ class ResourceBar(QWidget):
         super().__init__(parent)
         self.loc = loc
         self._last_stats = {}
+        self._mode = LEGACY
+        self._motion = True
+        self._palette = None
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
@@ -43,9 +49,13 @@ class ResourceBar(QWidget):
             self.queue_chip,
         ):
             layout.addWidget(chip)
+        self.progress = ChipProgress()
+        self.progress.setObjectName("generationProgress")
+        self.progress.hide()
+        layout.addWidget(self.progress)
         layout.addStretch(1)
 
-        self.update_stats({})
+        self.retranslate_ui()
 
     def _make_chip(self):
         lbl = QLabel()
@@ -53,12 +63,42 @@ class ResourceBar(QWidget):
         self._style_chip(lbl, NEUTRAL_CHIP_COLOR)
         return lbl
 
-    @staticmethod
-    def _style_chip(label, color):
-        label.setStyleSheet(
-            f"QLabel {{ background-color: {color}; color: #ffffff; "
-            "border-radius: 9px; padding: 3px 10px; font-weight: 600; }"
-        )
+    def _style_chip(self, label, color):
+        palette = self._palette
+        if palette is None:
+            style = f"background-color: {color}; color: #ffffff; border-radius: 9px; padding: 3px 10px;"
+        else:
+            ink = {
+                NEUTRAL_CHIP_COLOR: palette.muted,
+                level_color(60): "#ffd18e",
+                level_color(85): "#ffa6a9",
+            }.get(color, palette.accent)
+            style = (
+                f"background-color: {palette.panel}; color: {ink}; "
+                f"border: 1px solid {palette.border}; border-radius: {palette.radius}px; "
+                f"padding: 4px 8px; font-family: {palette.font};"
+            )
+        stylesheet = f"QLabel {{ {style} font-weight: 600; }}"
+        if label.styleSheet() != stylesheet:
+            label.setStyleSheet(stylesheet)
+
+    def configure(self, mode, motion):
+        if (mode, motion) == (self._mode, self._motion):
+            return
+        self._mode, self._motion = mode, motion
+        self._palette = palette_for_theme(INTERFACE_THEMES.get(mode))
+        if self._palette is None:
+            self.layout().setContentsMargins(0, 0, 0, 0)
+            self.progress.hide()
+            self.progress.reset_sample()
+        else:
+            self.layout().setContentsMargins(10, 4, 10, 4)
+            self.progress.setStyleSheet(
+                "QProgressBar#generationProgress { background: transparent; border: 0; min-height: 40px; "
+                f"font-family: {self._palette.font}; }}"
+            )
+            self.progress.configure(mode, motion)
+        self.update_stats(self._last_stats)
 
     def update_stats(self, stats: dict):
         self._last_stats = stats
@@ -100,7 +140,8 @@ class ResourceBar(QWidget):
 
         if "queue_pending" in stats:
             running, pending = stats["queue_running"], stats["queue_pending"]
-            text = f"{self._tr('Очередь')} {running}/{pending}"
+            queue_name = "Очередь ComfyUI" if self._palette else "Очередь"
+            text = f"{self._tr(queue_name)} {running}/{pending}"
             if "queue_completed_session" in stats:
                 text += f" · {self._tr('Готово')} {stats['queue_completed_session']}"
             active = (running + pending) > 0
@@ -115,10 +156,15 @@ class ResourceBar(QWidget):
             self.queue_chip.setText(self._tr("ComfyUI не запущен"))
             self._style_chip(self.queue_chip, NEUTRAL_CHIP_COLOR)
 
+        if self._palette is not None:
+            self.progress.update_stats(stats)
+
     def _tr(self, text):
         return self.loc.tr(text) if self.loc is not None else text
 
     def retranslate_ui(self):
+        self.progress.setAccessibleName(self._tr("Шаги ComfyUI"))
+        self.progress.setFormat(f"{self._tr('Шаги')} %v / %m")
         self.update_stats(self._last_stats)
 
 

@@ -1,14 +1,18 @@
 """IEditor API: uploads, one/two-reference editing, and persistent results."""
 
+import hashlib
 import logging
 import time
 import uuid
+from io import BufferedIOBase
 from pathlib import PurePosixPath
-from typing import Literal
+from tempfile import SpooledTemporaryFile
+from typing import Any, BinaryIO, Literal, cast
 from urllib.parse import urlencode
 
 import httpx
 from fastapi import FastAPI, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator
 
 from comfyui_studio.imagine.backend.comfy_client import ComfyClient, ComfyUIError
@@ -22,7 +26,7 @@ from comfyui_studio.web_common import (
 )
 from comfyui_studio.web_common.image_stream import stream_image
 
-from . import config_store, workflow
+from . import config_store, source_store, workflow
 
 log = logging.getLogger(__name__)
 app = FastAPI(title="IEditor — ComfyUI Studio")
@@ -119,21 +123,30 @@ def upload_image(file: UploadFile):
         raise HTTPException(413, "Размер изображения должен быть от 1 байта до 32 МБ.")
     extension, mime = image_format(file.file.read(16))
     file.file.seek(0)
-    name = f"ieditor_{uuid.uuid4().hex}.{extension}"
+    # Content-addressed inputs survive browser/Remote sessions and are shared by
+    # all edits using the same bytes. ComfyUI already needs this one input copy.
+    digest = hashlib.file_digest(cast(BufferedIOBase, file.file), "sha256").hexdigest()
+    file.file.seek(0)
+    name = f"ieditor_{digest}.{extension}"
+    try:
+        source_store.remember(f"ieditor/{name}", file.file)
+    except OSError as exc:
+        log.exception("Could not archive IEditor source")
+        raise HTTPException(500, "Не удалось сохранить исходник. Проверьте папку исходников IEditor в настройках Studio.") from exc
     client = get_client(60.0)
     try:
         with httpx.Client(timeout=60.0, trust_env=False) as http:
             response = http.post(
                 f"{client.base_url}/upload/image",
                 files={"image": (name, file.file, mime)},
-                data={"type": "input", "subfolder": "ieditor", "overwrite": "false"},
+                data={"type": "input", "subfolder": "ieditor", "overwrite": "true"},
             )
             response.raise_for_status()
             uploaded = response.json()
     except (httpx.HTTPError, ValueError) as exc:
         raise HTTPException(502, f"Не удалось загрузить изображение в ComfyUI: {exc}") from exc
     ref = f"{uploaded.get('subfolder', '')}/{uploaded.get('name', '')}"
-    if not workflow.UPLOAD_REF.fullmatch(ref):
+    if ref != f"ieditor/{name}":
         raise HTTPException(502, "ComfyUI вернул неожиданный путь загруженного изображения.")
     return {"image": ref, "url": image_url(uploaded["name"], "ieditor", "input")}
 
@@ -152,12 +165,19 @@ def generate(body: FormState):
         prompt_id = get_client(30.0).queue_prompt(graph)
     except ComfyUIError as exc:
         raise HTTPException(502, f"ComfyUI отклонил задание: {exc}") from exc
+    defaults = workflow.defaults()
     job = {
         "prompt_id": prompt_id,
         "seed": seed,
         "created_at": time.time(),
         "image_count": len(body.images),
         "prompt": body.prompt.strip(),
+        "input_images": list(body.images),
+        "parameters": {
+            **body.model_dump(exclude={"images", "prompt"}),
+            "seed": seed,
+            **{key: defaults[key] for key in ("model", "text_encoder", "vae")},
+        },
     }
     try:
         config_store.remember_job(job)
@@ -169,6 +189,49 @@ def generate(body: FormState):
 @app.get("/api/jobs")
 def jobs():
     return {"jobs": config_store.load_jobs()}
+
+
+@app.post("/api/jobs/{prompt_id}/restore")
+def restore_job(prompt_id: uuid.UUID):
+    job = next((job for job in config_store.load_jobs() if job.get("prompt_id") == str(prompt_id)), None)
+    if job is None:
+        raise HTTPException(404, "Задание IEditor не найдено.")
+    refs = job.get("input_images") or []
+    if not refs:
+        raise HTTPException(409, "В этой записи не сохранены исходные изображения.")
+    try:
+        workflow.validate_images(refs)
+    except workflow.WorkflowValidationError as exc:
+        raise HTTPException(409, "В записи сохранены некорректные ссылки на исходники.") from exc
+    restored = []
+    for ref in refs:
+        path = source_store.find(ref)
+        if path:
+            with path.open("rb") as source:
+                restored.append(upload_image(UploadFile(file=source)))
+            continue
+        # Older entries can be imported into the archive while ComfyUI still
+        # has the input. Bound memory and size just as for a browser upload.
+        filename = ref.rsplit("/", 1)[1]
+        client = get_client(60.0)
+        try:
+            with SpooledTemporaryFile(max_size=1024 * 1024) as source:
+                with httpx.Client(timeout=60.0, trust_env=False) as http:
+                    with http.stream("GET", client.view_image_url(filename, "ieditor", "input")) as response:
+                        response.raise_for_status()
+                        size = 0
+                        for chunk in response.iter_bytes():
+                            size += len(chunk)
+                            if size > MAX_UPLOAD_BYTES:
+                                raise HTTPException(413, "Исходное изображение больше 32 МБ.")
+                            source.write(chunk)
+                source.seek(0)
+                uploaded = upload_image(UploadFile(file=cast(BinaryIO, source)))
+                source_store.link(ref, uploaded["image"])
+                restored.append(uploaded)
+        except httpx.HTTPError as exc:
+            raise HTTPException(404, "Исходник не найден в архиве и недоступен в ComfyUI.") from exc
+    return {"prompt": job.get("prompt", ""), "images": restored}
 
 
 def execution_error(entry):
@@ -183,7 +246,7 @@ def execution_error(entry):
 @app.get("/api/generate/{prompt_id}/status")
 def generation_status(prompt_id: uuid.UUID):
     target = str(prompt_id)
-    saved = next((job for job in config_store.load_jobs() if job.get("prompt_id") == target), {})
+    saved: dict[str, Any] = next((job for job in config_store.load_jobs() if job.get("prompt_id") == target), {})
     if not saved:
         return {"state": "unknown"}
     if saved.get("result"):
@@ -204,6 +267,7 @@ def generation_status(prompt_id: uuid.UUID):
                 }
                 if not images:
                     result["error"] = "ComfyUI завершил задание без изображения."
+            result["completed_at"] = time.time()
             config_store.save_result(target, result)
             return result
         running, position = client.get_queue_position(str(prompt_id))
@@ -230,8 +294,9 @@ def interrupt(prompt_id: uuid.UUID):
             return {"ok": True, "state": "interrupting"}
         elif position is not None:
             client._post("/queue", {"delete": [target]})
-            config_store.save_result(target, {"state": "cancelled", "images": []})
-            return {"ok": True, "state": "cancelled"}
+            result = {"state": "cancelled", "images": [], "completed_at": time.time()}
+            config_store.save_result(target, result)
+            return {"ok": True, **result}
     except ComfyUIError as exc:
         raise HTTPException(502, str(exc)) from exc
     # It may have finished between the click and the queue check.
@@ -244,6 +309,10 @@ async def image(filename: str, subfolder: str = "", type: Literal["input", "outp
         path = PurePosixPath(part.replace("\\", "/"))
         if path.is_absolute() or ".." in path.parts or ":" in part:
             raise HTTPException(400, "Недопустимый путь изображения.")
+    if type == "input":
+        archived = source_store.find(f"{subfolder}/{filename}")
+        if archived:
+            return FileResponse(archived)
     client = get_client(30.0)
     return await stream_image(client.view_image_url(filename, subfolder, type), client.timeout)
 
