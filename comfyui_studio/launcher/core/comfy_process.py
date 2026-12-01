@@ -18,6 +18,7 @@ import threading
 from PySide6.QtCore import QObject, Signal
 
 from .constants import COMFY_LOG_PATH
+from .launch_mode import COMFYUI
 from .logging_setup import log
 from .managed_process import ManagedProcess
 
@@ -146,6 +147,7 @@ class ComfyProcess(ManagedProcess):
     корректно убить всё дерево процессов (stop() — из ManagedProcess)."""
 
     label = "ComfyUI"
+    workload_mode = COMFYUI
 
     def __init__(self, root_path, launch_script_abs, bridge: ProcessLogBridge, env_overrides=None):
         super().__init__()

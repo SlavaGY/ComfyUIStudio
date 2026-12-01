@@ -46,14 +46,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlin.concurrent.thread
 
-// Порог, после которого ожидание загрузки главного документа
-// считается "скорее всего сервер недоступен", а не просто "медленно
-// грузится" -- см. докстринг про loadGeneration в TerminalWebView.
-// 15с выбрано с запасом поверх обычной загрузки Imagine после
-// исправления блокирующих багов прокси (секунды даже на холодном
-// кэше), но заметно короче многоминутного таймаута по умолчанию у ОС
-// на недостижимый в другой сети LAN-адрес.
-private const val LOAD_TIMEOUT_MS = 15_000L
 
 /**
  * `terminal/TerminalActivity.kt` — §Этап 6 дорожной карты: "хост
@@ -199,6 +191,8 @@ private fun TerminalScreen(device: TokenStore.Device, openPath: String?) {
     // один раз спрашивает у Studio свежий SSH-профиль (см. LaunchedEffect
     // ниже). Дома это LAN-запрос в доли секунды; вне дома без туннеля --
     // не больше пары секунд ожидания таймаута.
+    var accessAttempt by remember { mutableStateOf(0) }
+    var usingSsh by remember { mutableStateOf(false) }
     var accessReady by remember { mutableStateOf(false) }
     var accessError by remember { mutableStateOf<String?>(null) }
     var pendingPermissionConfig by remember { mutableStateOf<com.wireguard.config.Config?>(null) }
@@ -225,7 +219,9 @@ private fun TerminalScreen(device: TokenStore.Device, openPath: String?) {
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(accessAttempt) {
+        accessError = null
+        usingSsh = false
         // Этап 3 аудита: профиль SSH приходит от Studio сам (GET
         // /ssh/config с Bearer-токеном устройства, см. SshProfileSync) --
         // вручную вводить его в SshProxySettingsActivity больше не нужно.
@@ -273,11 +269,12 @@ private fun TerminalScreen(device: TokenStore.Device, openPath: String?) {
                 // в тех же SshSocksProxy.isRunning()/lastError, что и
                 // раньше.
                 withContext(Dispatchers.IO) {
+                    val previousAttempt = SshSocksProxy.connectionAttempt
                     SshTunnelService.start(context)
-                    val deadline = System.currentTimeMillis() + 15_000L
+                    val deadline = android.os.SystemClock.elapsedRealtime() + 16_000L
                     while (!SshSocksProxy.isRunning() &&
-                        SshSocksProxy.lastError == null &&
-                        System.currentTimeMillis() < deadline
+                        !(SshSocksProxy.connectionAttempt != previousAttempt && SshSocksProxy.lastError != null) &&
+                        android.os.SystemClock.elapsedRealtime() < deadline
                     ) {
                         delay(200)
                     }
@@ -294,7 +291,10 @@ private fun TerminalScreen(device: TokenStore.Device, openPath: String?) {
                     ProxyController.getInstance().setProxyOverride(
                         proxyConfig,
                         { r -> r.run() },
-                        { accessReady = true },
+                        {
+                            usingSsh = true
+                            accessReady = true
+                        },
                     )
                 } else {
                     // Само SSH-соединение поднято, но перенаправить
@@ -307,6 +307,8 @@ private fun TerminalScreen(device: TokenStore.Device, openPath: String?) {
                     accessError = "WebView на этом устройстве не поддерживает ProxyOverride"
                     accessReady = true
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 accessError = "SSH: ${e.message}"
                 accessReady = true
@@ -372,6 +374,12 @@ private fun TerminalScreen(device: TokenStore.Device, openPath: String?) {
         }
     }
 
+    LaunchedEffect(usingSsh, ui.connectionError) {
+        if (!usingSsh || ui.connectionError) return@LaunchedEffect
+        while (SshSocksProxy.isRunning()) delay(1000)
+        ui.connectionError = true
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         if (!accessReady) {
             Column(
@@ -390,7 +398,28 @@ private fun TerminalScreen(device: TokenStore.Device, openPath: String?) {
                 )
             }
         } else {
-            TerminalWebView(device, openPath, ui)
+            if (ui.connectionError) {
+                ConnectionErrorOverlay(
+                    host = "${device.host}:${device.port}",
+                    onRetry = {
+                        accessReady = false
+                        ui.connectionError = false
+                        if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+                            ProxyController.getInstance().clearProxyOverride(
+                                { it.run() }, { accessAttempt++ },
+                            )
+                        } else {
+                            accessAttempt++
+                        }
+                    },
+                    onChangeServer = {
+                        TokenStore(context).clear()
+                        (context as? android.app.Activity)?.finish()
+                    },
+                )
+            } else {
+                TerminalWebView(device, openPath, ui)
+            }
             accessError?.let {
                 // Ненавязчивое уведомление поверх WebView -- не
                 // блокирует терминал (см. комментарии выше про то, что
@@ -433,8 +462,6 @@ private fun TerminalScreen(device: TokenStore.Device, openPath: String?) {
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun TerminalWebView(device: TokenStore.Device, openPath: String?, ui: TerminalUiState) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    var reloadTrigger by remember { mutableStateOf(0) }
     // НОВОЕ (просьба "кнопка назад должна выходить к списку апп", а не
     // сразу закрывать приложение целиком) -- ссылка на сам WebView, чтобы
     // BackHandler ниже мог явно перевести его на домашнюю страницу
@@ -477,45 +504,6 @@ private fun TerminalWebView(device: TokenStore.Device, openPath: String?, ui: Te
             fileChooser.callback = null
         }
     }
-    // Путь текущей загруженной страницы ("/" -- список апп, что угодно
-    // ещё -- конкретное апп) -- ui.isHomePage, обновляется в onLoadStarted,
-    // см. её же докстринг в AuthWebViewClient.kt. Состояние поднято в
-    // TerminalUiState, чтобы рамка (кнопки SSH/VPN) тоже его видела.
-
-    // НОВОЕ (живой отчёт: "Imagine уходил в загрузку на 2 минуты" +
-    // просьба "добавить кнопку перезагрузку, когда приложение не
-    // находит ничего по той ссылке" -- обычно "забыл подключиться к
-    // общему Wi-Fi/запустить Studio"): [ConnectionErrorOverlay] ниже
-    // технически уже существовал и уже умеет "Повторить"/"Сменить ПК" --
-    // но раньше показывался ТОЛЬКО по [AuthWebViewClient.onReceivedError],
-    // а тот сам стреляет только на явную, быструю сетевую ошибку. Если
-    // телефон просто в другой сети, чем ПК, соединение не завершается
-    // ошибкой быстро -- ОС пытается достучаться и только спустя СВОЙ
-    // собственный, куда более долгий таймаут по умолчанию (минуты), сама
-    // в итоге вызовет onReceivedError -- и всё это время пользователь
-    // просто смотрит на пустой/висящий WebView, не понимая, реальная это
-    // проблема или страница просто медленно грузится.
-    //
-    // loadGeneration растёт на КАЖДЫЙ старт навигации главного документа
-    // (см. AuthWebViewClient.onLoadStarted) -- и на самую первую загрузку
-    // из update{} ниже, и на любую последующую (переход по ссылке ВНУТРИ
-    // WebView, например с домашней плитки на Imagine). LaunchedEffect
-    // ниже пересоздаётся Compose'ом при каждом таком росте (старый
-    // таймер автоматически отменяется) -- если за LOAD_TIMEOUT_MS так и
-    // не пришёл ни onPageFinished (см. loadCompleted), ни onReceivedError
-    // для этой конкретной навигации, сами показываем тот же оверлей, не
-    // дожидаясь куда более долгого таймаута самой ОС.
-    var loadGeneration by remember { mutableStateOf(0) }
-    var loadCompleted by remember { mutableStateOf(false) }
-
-    LaunchedEffect(loadGeneration) {
-        loadCompleted = false
-        delay(LOAD_TIMEOUT_MS)
-        if (!loadCompleted) {
-            ui.connectionError = true
-        }
-    }
-
     val baseUrl = "http://${device.host}:${device.port}${openPath ?: "/"}"
     // ?token=/&token= -- см. ниже: openPath (из EXTRA_OPEN_PATH) может
     // уже содержать свой query (?prompt_id=..., см. FcmService.kt) --
@@ -535,142 +523,112 @@ private fun TerminalWebView(device: TokenStore.Device, openPath: String?, ui: Te
     // -- там кнопка "назад" должна закрывать экран, а не пытаться
     // куда-то грузить всё ещё недоступный сервер.
     androidx.activity.compose.BackHandler(enabled = !ui.connectionError && !ui.isHomePage) {
-        webViewRef?.loadUrl(homeUrl)
+        webViewRef?.let { (it.webViewClient as AuthWebViewClient).load(it, homeUrl) }
     }
 
-    if (ui.connectionError) {
-        ConnectionErrorOverlay(
-            host = "${device.host}:${device.port}",
-            onRetry = {
-                ui.connectionError = false
-                reloadTrigger++
-                // loadGeneration НЕ трогаем здесь вручную -- после
-                // reloadTrigger++ AndroidView.factory ниже пересоздаст
-                // WebView и вызовет loadUrl() заново, что само по себе
-                // приведёт к onPageStarted -> onLoadStarted -> росту
-                // loadGeneration и новому таймауту, без гонки с ещё не
-                // отменённым старым.
-            },
-            onChangeServer = {
-                TokenStore(context).clear()
-                (context as? android.app.Activity)?.finish()
-            },
-        )
-    } else {
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                // НОВОЕ (живой отчёт: третья попытка вслепую понять,
-                // почему кнопка "молчит", логи -- сплошной системный шум
-                // без единой строчки про наше приложение) -- включает
-                // chrome://inspect на ПК (тот же USB-кабель/ADB, что и
-                // logcat): подключить телефон, открыть chrome://inspect
-                // в Chrome на ПК, найти там WebView этого приложения --
-                // и будет виден настоящий JS-консоль/сетевые вкладки,
-                // а не наши догадки по логам, где WebView в принципе
-                // ничего не пишет наружу без явного onConsoleMessage
-                // (см. WebChromeClient ниже -- он же дублирует ошибки в
-                // logcat на случай, если инспектировать через ПК
-                // неудобно прямо сейчас). ДОЛЖНО вызываться до создания
-                // самого WebView -- то, чем и является этот factory-блок.
-                WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
-                WebView(ctx).apply {
-                    tag = WebViewNavigation()
-                    layoutParams = android.view.ViewGroup.LayoutParams(
-                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                    )
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.useWideViewPort = true
-                    settings.loadWithOverviewMode = true
-                    // Куки, включая наш remote_token, должны переживать
-                    // перезапуск приложения -- см. AuthWebViewClient
-                    // докстринг про cookie-based auth "по факту".
-                    CookieManager.getInstance().setAcceptCookie(true)
-                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+    AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { ctx ->
+            // НОВОЕ (живой отчёт: третья попытка вслепую понять,
+            // почему кнопка "молчит", логи -- сплошной системный шум
+            // без единой строчки про наше приложение) -- включает
+            // chrome://inspect на ПК (тот же USB-кабель/ADB, что и
+            // logcat): подключить телефон, открыть chrome://inspect
+            // в Chrome на ПК, найти там WebView этого приложения --
+            // и будет виден настоящий JS-консоль/сетевые вкладки,
+            // а не наши догадки по логам, где WebView в принципе
+            // ничего не пишет наружу без явного onConsoleMessage
+            // (см. WebChromeClient ниже -- он же дублирует ошибки в
+            // logcat на случай, если инспектировать через ПК
+            // неудобно прямо сейчас). ДОЛЖНО вызываться до создания
+            // самого WebView -- то, чем и является этот factory-блок.
+            WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
+            WebView(ctx).apply {
+                tag = WebViewNavigation()
+                layoutParams = android.view.ViewGroup.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                )
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.useWideViewPort = true
+                settings.loadWithOverviewMode = true
+                // Куки, включая наш remote_token, должны переживать
+                // перезапуск приложения -- см. AuthWebViewClient
+                // докстринг про cookie-based auth "по факту".
+                CookieManager.getInstance().setAcceptCookie(true)
+                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
-                    webViewClient = AuthWebViewClient(
-                        onConnectionError = { ui.connectionError = true },
-                        onPageLoaded = {
-                            ui.connectionError = false
-                            loadCompleted = true
-                        },
-                        onLoadStarted = { url ->
-                            loadGeneration++
-                            // "/" и "" (пустой путь -- бывает у голого
-                            // "http://host:port" без хвостового слэша)
-                            // оба считаются домашней страницей.
-                            val path = url?.let { android.net.Uri.parse(it).path }
-                            ui.isHomePage = path.isNullOrEmpty() || path == "/"
-                        },
-                    )
-                    // См. комментарий у setWebContentsDebuggingEnabled
-                    // выше -- дублирует console.log/console.error из
-                    // самой страницы (в т.ч. из stopServer()/startApp())
-                    // прямо в logcat под тегом "WebViewConsole", БЕЗ
-                    // необходимости подключать телефон к ПК ради
-                    // chrome://inspect каждый раз.
-                    webChromeClient = object : android.webkit.WebChromeClient() {
-                        override fun onConsoleMessage(message: android.webkit.ConsoleMessage): Boolean {
-                            android.util.Log.d(
-                                "WebViewConsole",
-                                "${message.message()} (${message.sourceId()}:${message.lineNumber()})",
-                            )
-                            return true
-                        }
-
-                        // См. комментарий у fileChooserLauncher выше.
-                        override fun onShowFileChooser(
-                            webView: WebView?,
-                            filePathCallback: android.webkit.ValueCallback<Array<android.net.Uri>>?,
-                            fileChooserParams: android.webkit.WebChromeClient.FileChooserParams?,
-                        ): Boolean {
-                            if (filePathCallback == null || fileChooserParams == null) return false
-                            // Предыдущий запрос, если он почему-то остался
-                            // незавершённым, обязательно закрываем null'ом --
-                            // иначе WebView не покажет новый выбор.
-                            fileChooser.callback?.onReceiveValue(null)
-                            fileChooser.callback = filePathCallback
-                            try {
-                                // createIntent() строит ACTION_GET_CONTENT с типом из
-                                // accept="image/*" самого поля -- для генератора
-                                // промптов открывается выбор изображений.
-                                fileChooserLauncher.launch(fileChooserParams.createIntent())
-                            } catch (e: android.content.ActivityNotFoundException) {
-                                fileChooser.callback = null
-                                filePathCallback.onReceiveValue(null)
-                            }
-                            return true
-                        }
+                webViewClient = AuthWebViewClient(
+                    onConnectionError = { ui.connectionError = true },
+                    onLoadStarted = { url ->
+                        // "/" и "" (пустой путь -- бывает у голого
+                        // "http://host:port" без хвостового слэша)
+                        // оба считаются домашней страницей.
+                        val path = url?.let { android.net.Uri.parse(it).path }
+                        ui.isHomePage = path.isNullOrEmpty() || path == "/"
+                    },
+                )
+                // См. комментарий у setWebContentsDebuggingEnabled
+                // выше -- дублирует console.log/console.error из
+                // самой страницы (в т.ч. из stopServer()/startApp())
+                // прямо в logcat под тегом "WebViewConsole", БЕЗ
+                // необходимости подключать телефон к ПК ради
+                // chrome://inspect каждый раз.
+                webChromeClient = object : android.webkit.WebChromeClient() {
+                    override fun onConsoleMessage(message: android.webkit.ConsoleMessage): Boolean {
+                        android.util.Log.d(
+                            "WebViewConsole",
+                            "${message.message()} (${message.sourceId()}:${message.lineNumber()})",
+                        )
+                        return true
                     }
-                }.also { webViewRef = it }
-            },
-            update = { webView ->
-                // Чтение reloadTrigger здесь -- единственное, что заставляет
-                // Compose повторно вызвать update() при нажатии "Повторить"
-                // (см. onRetry выше); без обращения к состоянию внутри
-                // update() эта лямбда для AndroidView выполняется один раз.
-                @Suppress("UNUSED_EXPRESSION") reloadTrigger
-                // ?token= только в первом запросе -- сервер сам закрепляет
-                // его в cookie remote_token (см. routes/home.py::
-                // set_token_cookie на сервере), дальнейшая навигация внутри
-                // WebView (клик по плитке Imagine и т.д.) кук достаточно.
-                // openPath (см. EXTRA_OPEN_PATH) -- обычная страница на
-                // /apps/imagine/, а не отдельный API -- ей тоже нужен тот
-                // же ?token= в первом запросе, ровно как и домашней "/".
-                // tokenSeparator -- см. его объявление выше про "&" вместо
-                // "?", когда openPath уже несёт свой ?prompt_id=...
-                val requestedUrl = "$baseUrl${tokenSeparator}token=${device.accessToken}"
-                if ((webView.tag as WebViewNavigation).shouldLoad(requestedUrl, reloadTrigger)) {
-                    webView.loadUrl(requestedUrl)
+
+                    // См. комментарий у fileChooserLauncher выше.
+                    override fun onShowFileChooser(
+                        webView: WebView?,
+                        filePathCallback: android.webkit.ValueCallback<Array<android.net.Uri>>?,
+                        fileChooserParams: android.webkit.WebChromeClient.FileChooserParams?,
+                    ): Boolean {
+                        if (filePathCallback == null || fileChooserParams == null) return false
+                        // Предыдущий запрос, если он почему-то остался
+                        // незавершённым, обязательно закрываем null'ом --
+                        // иначе WebView не покажет новый выбор.
+                        fileChooser.callback?.onReceiveValue(null)
+                        fileChooser.callback = filePathCallback
+                        try {
+                            // createIntent() строит ACTION_GET_CONTENT с типом из
+                            // accept="image/*" самого поля -- для генератора
+                            // промптов открывается выбор изображений.
+                            fileChooserLauncher.launch(fileChooserParams.createIntent())
+                        } catch (e: android.content.ActivityNotFoundException) {
+                            fileChooser.callback = null
+                            filePathCallback.onReceiveValue(null)
+                        }
+                        return true
+                    }
                 }
-            },
-            onRelease = { webView ->
-                if (webViewRef === webView) webViewRef = null
-                webView.stopLoading()
-                webView.destroy()
-            },
-        )
-    }
+            }.also { webViewRef = it }
+        },
+        update = { webView ->
+            // ?token= только в первом запросе -- сервер сам закрепляет
+            // его в cookie remote_token (см. routes/home.py::
+            // set_token_cookie на сервере), дальнейшая навигация внутри
+            // WebView (клик по плитке Imagine и т.д.) кук достаточно.
+            // openPath (см. EXTRA_OPEN_PATH) -- обычная страница на
+            // /apps/imagine/, а не отдельный API -- ей тоже нужен тот
+            // же ?token= в первом запросе, ровно как и домашней "/".
+            // tokenSeparator -- см. его объявление выше про "&" вместо
+            // "?", когда openPath уже несёт свой ?prompt_id=...
+            val requestedUrl = "$baseUrl${tokenSeparator}token=${device.accessToken}"
+            if ((webView.tag as WebViewNavigation).shouldLoad(requestedUrl, 0)) {
+                (webView.webViewClient as AuthWebViewClient).load(webView, requestedUrl)
+            }
+        },
+        onRelease = { webView ->
+            if (webViewRef === webView) webViewRef = null
+            (webView.webViewClient as AuthWebViewClient).release()
+            webView.destroy()
+        },
+    )
 }

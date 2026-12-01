@@ -131,14 +131,15 @@ async def _proxy_app(app_id: str, label: str, port, path: str, request: Request)
         for key, value in request.headers.items()
         if key.lower() not in _HOP_BY_HOP_REQUEST_HEADERS
     }
-    params = httpx.QueryParams(str(request.query_params))
+    # Remote already authenticated the navigation. Keep the token out of
+    # upstream request paths, which the app servers include in their logs.
+    params = httpx.QueryParams(request.url.query).remove("token")
     if lm_studio:
         # Authenticate at Remote, never pass its device token to the engine.
         upstream_headers.pop("authorization", None)
         upstream_headers.pop("referer", None)
         if "origin" in upstream_headers:
             upstream_headers["origin"] = target_base
-        params = params.remove("token")
     upstream_request = _client.build_request(
         request.method,
         upstream_url,

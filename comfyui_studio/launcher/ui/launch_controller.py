@@ -1,26 +1,4 @@
-"""
-Контроллер запуска ComfyUI -> Imagine (этап R5).
-
-Вынесено из MainWindow (launcher_window.py): создание и остановка
-процессов ComfyUI/Imagine, два watcher'а готовности, откат при сбоях,
-отмена запуска. Поведение сохранено один в один (контракт зафиксирован в
-docs/history/baseline_R0.md §3 и перенесённых тестах tests/launcher/
-test_launch_controller.py), включая прежние «странности»:
-
-  * ошибка ComfyUI (on_server_failed) гасит только ComfyUI и не обнуляет
-    ни один объект процесса;
-  * ошибка Imagine (on_imagine_failed) гасит оба процесса и тоже ничего
-    не обнуляет;
-  * отмена и stop() обнуляют imagine_process, но объект comfy_process
-    остаётся (его is_running() уже False).
-
-За окном остаётся то, что относится к виду: переключение страниц,
-встроенный браузер, синхронизация темы, трей. Контроллер сообщает окну
-сигналами: comfy_ready (открыть браузер на ComfyUI) и imagine_ready(port)
-(открыть браузер на Imagine). С видом настроек он общается через
-переданный `view` (SettingsPage): set_status, set_server_running,
-show_launch_progress, hide_launch_progress, update_launch_progress, _tr.
-"""
+"""Launch ComfyUI and manage the desktop app servers that share it."""
 
 from __future__ import annotations
 
@@ -31,7 +9,10 @@ from ..core.config import build_extra_launch_args, prepare_launch_script
 from ..core.ieditor_process import IEditorProcess, check_ieditor_port
 from ..core.imagine_pony_process import ImaginePonyProcess
 from ..core.imagine_process import ImagineProcess
+from ..core.launch_mode import COMFYUI, IEDITOR, IMAGINE, IMAGINE_PONY
 from ..core.logging_setup import log
+from ..core.managed_process import terminate_process_tree
+from ..core.workloads import WorkloadConflict, active_port, stop_workload
 from ..integration.comfy_theme import sync_comfyui_color_palette
 from .widgets.launch_watcher import ImagineLaunchWatcher, LaunchWatcher
 
@@ -60,10 +41,14 @@ class LaunchController(QObject):
         self._current_theme = current_theme
         self.cfg = {}
         self.comfy_process = None
-        # Процесс Imagine существует только когда cfg["interface"] ==
-        # "imagine"; None во всех остальных случаях, в т.ч. пока ComfyUI
-        # ещё запускается.
         self.imagine_process = None
+        self._app_processes = {}
+        self._pending_cfg = None
+        self._pending_app_port = None
+        self._pending_app_mode = None
+        self._comfy_ready = False
+        self._attached_port = None
+        self._keep_comfy_on_failure = False
 
         self.launch_watcher = launch_watcher or LaunchWatcher(loc=loc, parent=self)
         self.launch_watcher.ready.connect(self.on_server_ready)
@@ -83,7 +68,9 @@ class LaunchController(QObject):
     # -- состояние -------------------------------------------------------
 
     def is_comfy_running(self):
-        return self.comfy_process is not None and self.comfy_process.is_running()
+        if self.comfy_process is not None and self.comfy_process.is_running():
+            return True
+        return self._attached_port is not None and active_port(COMFYUI) == self._attached_port
 
     def running_port(self):
         """Порт ComfyUI, пока его процесс жив (для ResourceMonitor)."""
@@ -94,13 +81,33 @@ class LaunchController(QObject):
     # -- запуск ------------------------------------------------------------
 
     def launch(self, cfg):
-        self.cfg = cfg
-        if cfg.get("interface") == "ieditor":
+        mode = cfg.get("interface")
+        backend_port = (self.running_port() if self._comfy_ready else None) or active_port(COMFYUI)
+        self._keep_comfy_on_failure = backend_port is not None
+        self._pending_cfg = dict(cfg, port=backend_port) if backend_port is not None else cfg
+        self._pending_app_port = self._pending_app_mode = None
+        self.imagine_process = None
+        running_app = self._app_processes.get(mode)
+        if running_app is not None and running_app.is_running() and backend_port is not None:
+            self.imagine_ready.emit(running_app.port)
+            return
+        if mode in (IMAGINE, IMAGINE_PONY, IEDITOR) and backend_port is not None:
+            existing_port = active_port(mode)
+            if existing_port is not None:
+                self._watch_existing_app(mode, existing_port)
+                return
+        if mode == IEDITOR:
             try:
                 check_ieditor_port("127.0.0.1", cfg.get("ieditor", {}).get("port", 7865))
             except RuntimeError as exc:
                 self._view.set_status(str(exc))
                 return
+        if backend_port is not None:
+            self._use_existing_comfy(backend_port)
+            return
+        self.cfg = cfg
+        self._attached_port = None
+        self._comfy_ready = False
         try:
             launch_script = prepare_launch_script(
                 cfg["root_path"], cfg["script"], build_extra_launch_args(cfg)
@@ -119,7 +126,20 @@ class LaunchController(QObject):
             cfg["root_path"], launch_script, self._log_bridge,
             env_overrides=cfg.get("env_vars"),
         )
-        self.comfy_process.start()
+        self.comfy_process.workload_port = cfg["port"]
+        try:
+            self.comfy_process.start()
+        except WorkloadConflict as error:
+            if error.mode == COMFYUI and error.port is not None:
+                self._pending_cfg = dict(cfg, port=error.port)
+                self._keep_comfy_on_failure = True
+                self._use_existing_comfy(error.port)
+            else:
+                self._view.set_status(str(error))
+            return
+        except OSError as error:
+            self._view.set_status(self._view._tr("Не удалось запустить ComfyUI: {}").format(error))
+            return
 
         # Остаёмся на экране настроек — виден живой лог запуска, только
         # снизу появляется индикатор прогресса вместо отдельной страницы.
@@ -128,148 +148,202 @@ class LaunchController(QObject):
         )
         self.launch_watcher.start(cfg["port"], self.comfy_process)
 
+    def open_running_app(self, port, comfy_port, cfg):
+        if (comfy_port is not None and comfy_port != self._attached_port
+                and (self.comfy_process is None or not self.comfy_process.is_running())):
+            self._attached_port = comfy_port
+            self.cfg = dict(cfg, port=comfy_port)
+        self.imagine_ready.emit(port)
+
+    def _use_existing_comfy(self, port):
+        if self._comfy_ready and self.is_comfy_running():
+            self.on_server_ready()
+            return
+        self._attached_port = port
+        self.cfg = self._pending_cfg
+        self._view.show_launch_progress(self._view._tr("Запуск ComfyUI, ожидание сервера..."))
+        self.launch_watcher.start(port, None)
+
+    def _watch_existing_app(self, mode, port):
+        if not self.is_comfy_running():
+            self._attached_port = self._pending_cfg["port"]
+            self.cfg = self._pending_cfg
+        self._pending_app_port = port
+        label = self._app_label(mode)
+        self._view.show_launch_progress(
+            self._view._tr(f"Запуск {label}, ожидание сервера...")
+        )
+        self.imagine_launch_watcher.start(port, None, label)
+
+    @staticmethod
+    def _app_label(mode):
+        return {IMAGINE: "Imagine", IMAGINE_PONY: "Imagine Pony", IEDITOR: "IEditor"}[mode]
+
     def on_server_ready(self):
         log.info("Сервер ComfyUI поднялся")
-
-        interface = self.cfg.get("interface")
-        if interface == "imagine":
-            self._start_imagine()
+        self._comfy_ready = True
+        cfg = self._pending_cfg or self.cfg
+        interface = cfg.get("interface")
+        if interface not in (IMAGINE, IMAGINE_PONY, IEDITOR):
+            self.comfy_ready.emit()
             return
-        if interface == "imagine_pony":
-            self._start_imagine_pony()
-            return
-        if interface == "ieditor":
-            self._start_ieditor()
-            return
+        existing_port = active_port(interface)
+        if existing_port is not None:
+            self._watch_existing_app(interface, existing_port)
+        elif interface == IMAGINE:
+            self._start_imagine(cfg)
+        elif interface == IMAGINE_PONY:
+            self._start_imagine_pony(cfg)
+        else:
+            self._start_ieditor(cfg)
 
-        self.comfy_ready.emit()
-
-    def _start_imagine(self):
-        """Поднимает Imagine, направленный на уже запущенный этим же
-        лаунчером ComfyUI (cfg["port"]) — см. "Интерфейс" в ui/settings/
-        comfyui_page.py и core/imagine_process.py. Imagine не поднимает
-        ComfyUI сам, в отличие от самостоятельного режима (см.
-        imagine/__init__.py)."""
-        imagine_cfg = self.cfg.get("imagine", {})
-        imagine_port = imagine_cfg.get("port", 7860)
-        self._view.show_launch_progress(
-            self._view._tr("Запуск Imagine, ожидание сервера...")
-        )
-        self.imagine_process = ImagineProcess(
+    def _start_imagine(self, cfg):
+        imagine_cfg = cfg.get("imagine", {})
+        port = imagine_cfg.get("port", 7860)
+        process = ImagineProcess(
             host="127.0.0.1",
-            port=imagine_port,
+            port=port,
             comfy_host="127.0.0.1",
-            comfy_port=self.cfg["port"],
+            comfy_port=cfg["port"],
             dev_mode=bool(imagine_cfg.get("dev_mode", False)),
-            # Настроенный порт Remote передаётся вне зависимости от того,
-            # включён ли Remote (Remote, этап 3 дорожной карты): если не
-            # запущен, progress_forwarder.py внутри Imagine просто не
-            # достучится (best-effort) — Imagine от Remote независим
-            # (см. §0.1 дорожной карты Remote).
-            remote_port=self.cfg.get("remote", {}).get("port"),
+            remote_port=cfg.get("remote", {}).get("port"),
         )
-        try:
-            self.imagine_process.start()
-        except RuntimeError as e:
-            self.on_imagine_failed(
-                self._view._tr("Не удалось запустить Imagine: {}").format(e)
-            )
-            return
-        self.imagine_launch_watcher.start(imagine_port, self.imagine_process)
+        self._start_app(IMAGINE, port, process)
 
-    def _start_imagine_pony(self):
-        """То же, что _start_imagine(), но для Imagine Pony: процесс
-        кладётся в тот же self.imagine_process, поэтому отмена, откат и
-        остановка работают без изменений."""
-        pony_port = self.cfg.get("imagine_pony", {}).get("port", 7862)
+    def _start_imagine_pony(self, cfg):
+        port = cfg.get("imagine_pony", {}).get("port", 7862)
+        process = ImaginePonyProcess(
+            host="127.0.0.1", port=port, comfy_host="127.0.0.1", comfy_port=cfg["port"],
+        )
+        self._start_app(IMAGINE_PONY, port, process)
+
+    def _start_ieditor(self, cfg):
+        port = cfg.get("ieditor", {}).get("port", 7865)
+        process = IEditorProcess(
+            host="127.0.0.1", port=port, comfy_host="127.0.0.1", comfy_port=cfg["port"],
+        )
+        self._start_app(IEDITOR, port, process)
+
+    def _start_app(self, mode, port, process):
+        label = self._app_label(mode)
+        self._pending_app_port = port
+        self._pending_app_mode = mode
+        self.imagine_process = process
         self._view.show_launch_progress(
-            self._view._tr("Запуск Imagine Pony, ожидание сервера...")
-        )
-        self.imagine_process = ImaginePonyProcess(
-            host="127.0.0.1",
-            port=pony_port,
-            comfy_host="127.0.0.1",
-            comfy_port=self.cfg["port"],
+            self._view._tr(f"Запуск {label}, ожидание сервера...")
         )
         try:
-            self.imagine_process.start()
-        except RuntimeError as e:
-            self.on_imagine_failed(
-                self._view._tr("Не удалось запустить Imagine Pony: {}").format(e)
-            )
+            process.start()
+        except WorkloadConflict as error:
+            if error.mode == mode and error.port is not None:
+                self.imagine_process = None
+                self._watch_existing_app(mode, error.port)
+                return
+            self.on_imagine_failed(str(error))
             return
-        self.imagine_launch_watcher.start(pony_port, self.imagine_process, "Imagine Pony")
-
-    def _start_ieditor(self):
-        port = self.cfg.get("ieditor", {}).get("port", 7865)
-        self._view.show_launch_progress(self._view._tr("Запуск IEditor, ожидание сервера..."))
-        self.imagine_process = IEditorProcess(
-            host="127.0.0.1", port=port, comfy_host="127.0.0.1", comfy_port=self.cfg["port"],
-        )
-        try:
-            self.imagine_process.start()
-        except RuntimeError as exc:
-            self.on_imagine_failed(self._view._tr("Не удалось запустить IEditor: {}").format(exc))
+        except (RuntimeError, OSError) as error:
+            self.on_imagine_failed(self._view._tr(f"Не удалось запустить {label}: {{}}").format(error))
             return
-        self.imagine_launch_watcher.start(port, self.imagine_process, "IEditor")
+        self._app_processes[mode] = process
+        if mode == IMAGINE:
+            self.imagine_launch_watcher.start(port, process)
+        else:
+            self.imagine_launch_watcher.start(port, process, label)
 
     def on_imagine_ready(self):
-        log.info("Сервер Imagine поднялся, открываю встроенный браузер")
         self._view.hide_launch_progress()
-        if self.cfg.get("interface") == "ieditor":
-            self.imagine_ready.emit(self.cfg.get("ieditor", {}).get("port", 7865))
-            return
-        if self.cfg.get("interface") == "imagine_pony":
-            self.imagine_ready.emit(self.cfg.get("imagine_pony", {}).get("port", 7862))
-            return
-        self.imagine_ready.emit(self.cfg.get("imagine", {}).get("port", 7860))
+        cfg = self._pending_cfg or self.cfg
+        mode = cfg.get("interface")
+        if mode not in (IEDITOR, IMAGINE_PONY):
+            mode = IMAGINE
+        default_port = {IEDITOR: 7865, IMAGINE_PONY: 7862}.get(mode, 7860)
+        port = self._pending_app_port or cfg.get(mode, {}).get("port", default_port)
+        self.imagine_ready.emit(port)
 
     # -- сбои --------------------------------------------------------------
 
     def on_server_failed(self, message):
-        if self.comfy_process:
+        self._comfy_ready = False
+        if self.comfy_process and not self._keep_comfy_on_failure:
             self.comfy_process.stop()
+        self._attached_port = None
         self._view.hide_launch_progress()
         self._view.set_status(message)
         self._view.set_server_running(False)
 
     def on_imagine_failed(self, message):
-        # Imagine не поднялся — откатываемся полностью (останавливаем и
-        # ComfyUI тоже), а не остаёмся в подвешенном состоянии «ComfyUI
-        # работает, но показать нечего»: пользователь выбрал интерфейс
-        # Imagine и не ждёт, что ComfyUI продолжит крутиться в фоне без
-        # видимого интерфейса.
-        if self.imagine_process:
-            self.imagine_process.stop()
-        if self.comfy_process:
+        self._stop_pending_app()
+        if self.comfy_process and not self._keep_comfy_on_failure:
             self.comfy_process.stop()
+            self._comfy_ready = False
         self._view.hide_launch_progress()
         self._view.set_status(message)
-        self._view.set_server_running(False)
+        if self._keep_comfy_on_failure and self.is_comfy_running():
+            self._view.set_server_running(True, self.running_port())
+        else:
+            self._view.set_server_running(False)
+
+    def _stop_pending_app(self):
+        if self.imagine_process:
+            self.imagine_process.stop()
+            if not self.imagine_process.is_running():
+                self._app_processes.pop(self._pending_app_mode, None)
 
     # -- отмена / остановка --------------------------------------------------
 
     def cancel(self):
         self.launch_watcher.stop()
         self.imagine_launch_watcher.stop()
-        self.stop_processes()
+        if self._keep_comfy_on_failure:
+            self._stop_pending_app()
+        else:
+            self.stop_processes()
         self._view.hide_launch_progress()
         self._view.set_status(self._view._tr("Запуск отменён."))
-        self._view.set_server_running(False)
+        if self._keep_comfy_on_failure and self.is_comfy_running():
+            self._view.set_server_running(True, self.running_port())
+        else:
+            self._view.set_server_running(False)
 
     def stop(self):
         """Остановка по просьбе пользователя (кнопка/трей): процессы +
         сброс статуса на странице настроек. Переключение страницы и
         выгрузку браузера делает окно."""
-        self.stop_processes()
-        self._view.set_status("")
-        self._view.set_server_running(False)
+        self.launch_watcher.stop()
+        self.imagine_launch_watcher.stop()
+        complete = self.stop_processes(include_shared=True)
+        self._view.hide_launch_progress()
+        self._view.set_status("" if complete else self._view._tr("Не удалось остановить все процессы."))
+        running = self.is_comfy_running()
+        if running:
+            self._view.set_server_running(True, self.running_port())
+        else:
+            self._view.set_server_running(False)
 
-    def stop_processes(self):
+    def stop_processes(self, include_shared=False):
         """Только процессы, без обращений к виду (используется и при
         выходе из приложения)."""
-        if self.imagine_process:
-            self.imagine_process.stop()
-            self.imagine_process = None
+        backend_port = active_port(COMFYUI) if include_shared else None
+        complete = True
+        processes = list(self._app_processes.values())
+        if self.imagine_process is not None and self.imagine_process not in processes:
+            processes.append(self.imagine_process)
+        for process in processes:
+            process.stop()
+            complete = not process.is_running() and complete
+        if backend_port is not None:
+            for mode in (IMAGINE, IMAGINE_PONY, IEDITOR):
+                complete = stop_workload(mode, terminate_process_tree) and complete
+        self._app_processes = {
+            mode: process for mode, process in self._app_processes.items() if process.is_running()
+        }
+        self.imagine_process = None
+        self._comfy_ready = False
         if self.comfy_process:
             self.comfy_process.stop()
+            complete = not self.comfy_process.is_running() and complete
+        if backend_port is not None:
+            complete = stop_workload(COMFYUI, terminate_process_tree) and complete
+        if self._attached_port is not None and active_port(COMFYUI) != self._attached_port:
+            self._attached_port = None
+        return complete

@@ -37,6 +37,7 @@ import urllib.request
 from ...errors import ProcessStartError
 from ...imagine.__main__ import IMAGINE_CLI_FLAG
 from .constants import PROJECT_ROOT
+from .launch_mode import IMAGINE
 from .logging_setup import log
 from .managed_process import ManagedProcess, find_missing_modules
 
@@ -135,11 +136,13 @@ class ImagineProcess(ManagedProcess):
     Общая часть (is_running/exit_code/stop) — в ManagedProcess."""
 
     label = "Imagine"
+    workload_mode = IMAGINE
 
     def __init__(self, host, port, comfy_host, comfy_port, dev_mode=False, remote_port=None):
         super().__init__()
         self.host = host
         self.port = port
+        self.workload_port = self.port
         self.comfy_host = comfy_host
         self.comfy_port = comfy_port
         self.dev_mode = dev_mode

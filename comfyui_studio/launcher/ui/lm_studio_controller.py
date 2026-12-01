@@ -57,7 +57,7 @@ class LmStudioController(QObject):
             return
         try:
             hwnd = self._process.poll_window()
-        except (OSError, psutil.Error) as error:
+        except (ProcessStartError, OSError, psutil.Error) as error:
             self.fail(self._tr("Не удалось открыть окно LM Studio: {}").format(error))
             return
         if self.state == "running":

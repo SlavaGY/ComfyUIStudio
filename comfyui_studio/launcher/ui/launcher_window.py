@@ -24,7 +24,7 @@ from ..core.comfy_process import ProcessLogBridge
 from ..core.config import take_load_warning
 from ..core.config_store import ConfigStore
 from ..core.constants import APP_NAME, PROJECT_ROOT
-from ..core.launch_mode import RVC, RVC_GRADIO, normalize_mode, rvc_process_kind
+from ..core.launch_mode import LM_STUDIO_APP, RVC, RVC_GRADIO, normalize_mode, rvc_process_kind
 from ..core.logging_setup import ICON_PATH, log, set_console_log_level
 from ..core.rvc_process import MODE_APP, MODE_GRADIO, rvc_settings
 from ..core.system_monitor import ResourceMonitor
@@ -94,7 +94,6 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.lm_studio_page)
         self.stack.addWidget(self.lm_studio_browser_page)
 
-        self.settings_page.open_running_requested.connect(self._show_browser_page)
         self.settings_page.stop_requested.connect(self._stop_and_show_settings)
         self.settings_page.quit_studio_requested.connect(self.quit_studio)
         self.settings_page.restart_studio_requested.connect(self.restart_studio)
@@ -103,6 +102,7 @@ class MainWindow(QMainWindow):
         # API живут в RemoteController (ui/remote_controller.py). Remote
         # независим от ComfyUI/Imagine (см. §0.1 дорожной карты Remote).
         self.remote = RemoteController(self.settings_page, parent=self, config=self.config)
+        self.remote.log_line.connect(self.log_bridge.line_received)
         self.settings_page.remote_enable_toggled.connect(self.remote.on_enable_toggled)
         self.settings_page.remote_pairing_requested.connect(self.remote.request_pairing)
         self.settings_page.remote_ssh_setup_requested.connect(self.remote.request_ssh_setup)
@@ -122,13 +122,13 @@ class MainWindow(QMainWindow):
         self.launch_controller.comfy_ready.connect(self._show_comfyui_browser)
         self.launch_controller.imagine_ready.connect(self._show_imagine_browser)
         self.settings_page.launch_requested.connect(self._on_launch)
+        self.settings_page.web_app_open_requested.connect(self._open_running_web_app)
         self.settings_page.cancel_requested.connect(self._on_cancel_launch)
 
         self.browser_page.settings_requested.connect(self._show_settings_keep_running)
         self.browser_page.stop_requested.connect(self._stop_and_show_settings)
 
-        # Ultimate RVC: процесс и watcher -- в RvcController (независим от
-        # ComfyUI и Imagine); окно только переключает страницы.
+        # Ultimate RVC: процесс и watcher -- в RvcController.
         self.rvc = RvcController(self.config, loc=self.loc, parent=self)
         self._rvc_show_on_ready = False
         self._rvc_loaded_port = None
@@ -233,6 +233,12 @@ class MainWindow(QMainWindow):
     def _on_launch(self, cfg):
         self.launch_controller.launch(cfg)
 
+    def _open_running_web_app(self, mode, port, comfy_port):
+        if mode == LM_STUDIO_APP:
+            self.lm_studio_app.open_running(port)
+        else:
+            self.launch_controller.open_running_app(port, comfy_port, self.config.cfg)
+
     def _show_comfyui_browser(self):
         log.info("Открываю встроенный браузер на ComfyUI")
         self.settings_page.hide_launch_progress()
@@ -264,10 +270,6 @@ class MainWindow(QMainWindow):
             return
         palette = COMFY_PALETTE_MAP.get(theme_name, "dark")
         self.browser_page.apply_color_palette(palette)
-
-    def _show_browser_page(self):
-        # Возврат к уже работающему ComfyUI без перезапуска.
-        self.stack.setCurrentWidget(self.browser_page)
 
     def _show_settings_keep_running(self):
         # "Настройки" из окна браузера — сервер продолжает работать.

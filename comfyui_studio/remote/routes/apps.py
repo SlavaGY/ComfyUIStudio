@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from ...launcher.core.workloads import WorkloadConflict
 from ..apps_registry import get_app, list_all_apps
 from ..auth import require_device
 from ..models import AppEntry
@@ -50,6 +51,8 @@ def start_app(app_id: str, _device_id: str = Depends(require_device)) -> dict:
         raise HTTPException(status_code=400, detail="Это приложение нельзя запустить через Remote.")
     try:
         app.start_fn()
+    except WorkloadConflict as error:
+        raise HTTPException(409, str(error)) from error
     except RuntimeError as e:
         raise HTTPException(status_code=500, detail=str(e))
     # 202 Accepted, а не 200 -- запуск асинхронный (subprocess.Popen

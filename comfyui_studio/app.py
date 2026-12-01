@@ -71,7 +71,6 @@ def main():
         lambda: create_promptvault_window(app, standalone=False),
     )
 
-
     launcher_window = create_launcher_window(app)
     launcher_window.show()
 
@@ -81,6 +80,28 @@ def main():
     sys.exit(exit_code)
 
 
+def _restore_redirected_output():
+    if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        return
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    get_handle = ctypes.windll.kernel32.GetStdHandle
+    get_handle.argtypes = [wintypes.DWORD]
+    get_handle.restype = wintypes.HANDLE
+    for attr, handle_id in (("stdout", -11), ("stderr", -12)):
+        if getattr(sys, attr) is not None:
+            continue
+        handle = get_handle(handle_id)
+        if handle and handle != ctypes.c_void_p(-1).value:
+            fd = msvcrt.open_osfhandle(handle, os.O_WRONLY)
+            stream = os.fdopen(fd, "w", encoding="utf-8", errors="replace", buffering=1, closefd=False)
+        else:
+            stream = open(os.devnull, "w", encoding="utf-8")
+        setattr(sys, attr, stream)
+
+
 def dispatch_subprocess_mode():
     """Режим подпроцесса по скрытому флагу sys.argv[1] (Imagine / Remote /
     Imagine Pony). Если флаг совпал -- запускает соответствующий __main__
@@ -88,6 +109,11 @@ def dispatch_subprocess_mode():
     делает. Вызывать нужно ДО Qt-импортов и создания QApplication (см.
     комментарии ниже, перенесены из корневого main.py без изменений).
     """
+    if len(sys.argv) > 1 and (
+        sys.argv[1].endswith("-subprocess") or sys.argv[1] == "--studio-lm-studio"
+    ):
+        _restore_redirected_output()
+
     if len(sys.argv) > 1 and sys.argv[1] == "--studio-lm-studio":
         from comfyui_studio.lm_studio.__main__ import main as lm_studio_main
         lm_studio_main(sys.argv[2:])

@@ -217,7 +217,7 @@ def build_extra_launch_args(cfg):
 
 
 
-def prepare_launch_script(root_path, script_rel_path, extra_args):
+def prepare_launch_script(root_path, script_rel_path, extra_args, *, target_path=None):
     """
     Копирует выбранный .bat во временный файл, добавляя к строке запуска
     python.exe main.py переданные доп. аргументы (см. LAUNCH_ARG_DEFS и
@@ -239,7 +239,8 @@ def prepare_launch_script(root_path, script_rel_path, extra_args):
         lines = new_lines
 
     os.makedirs(APP_DIR, exist_ok=True)
-    with open(LAUNCH_SCRIPT_TMP, "w", encoding="utf-8", errors="ignore") as f:
+    target_path = target_path or LAUNCH_SCRIPT_TMP
+    with open(target_path, "w", encoding="utf-8", errors="ignore") as f:
         f.writelines(lines)
-    return LAUNCH_SCRIPT_TMP
+    return target_path
 

@@ -5,7 +5,10 @@ import time
 import urllib.request
 
 from ..launcher.core.config import load_config
+from ..launcher.core.launch_mode import LM_STUDIO_APP
 from ..launcher.core.lm_studio_app_process import LmStudioAppProcess, is_app_ready
+from ..launcher.core.workloads import WorkloadConflict, active_port
+from .process_output import start_logged
 from .state import runtime
 
 _lock = threading.Lock()
@@ -18,7 +21,7 @@ def status():
         return "stopped"
     if is_app_ready(runtime.lm_studio_port):
         return "running"
-    if _process is not None and _process.is_running():
+    if (_process is not None and _process.is_running()) or active_port(LM_STUDIO_APP) == runtime.lm_studio_port:
         return "starting"
     return "stopped"
 
@@ -43,7 +46,9 @@ def start():
         cfg["lm_studio"] = {**(cfg.get("lm_studio") or {}), "ui_port": runtime.lm_studio_port}
         process = LmStudioAppProcess(cfg)
         try:
-            process.start()
+            start_logged(process)
+        except WorkloadConflict:
+            raise
         except (RuntimeError, OSError) as error:
             _last_error = str(error)
             raise RuntimeError(_last_error) from error

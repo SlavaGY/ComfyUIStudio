@@ -15,6 +15,7 @@ import sys
 from ...errors import ProcessStartError
 from ...imagine_pony.__main__ import IMAGINE_PONY_CLI_FLAG
 from .constants import PROJECT_ROOT
+from .launch_mode import IMAGINE_PONY
 from .logging_setup import log
 from .managed_process import ManagedProcess, find_missing_modules
 
@@ -67,11 +68,13 @@ class ImaginePonyProcess(ManagedProcess):
     перехватывается, при аварийном завершении хвост пишется в лог)."""
 
     label = "Imagine Pony"
+    workload_mode = IMAGINE_PONY
 
     def __init__(self, host, port, comfy_host, comfy_port):
         super().__init__()
         self.host = host
         self.port = port
+        self.workload_port = self.port
         self.comfy_host = comfy_host
         self.comfy_port = comfy_port
 

@@ -67,6 +67,17 @@ def test_on_launch_delegates_to_controller(win):
     win.launch_controller.launch.assert_called_once_with(cfg)
 
 
+def test_open_existing_web_app_dispatches_to_the_appropriate_browser_controller(win):
+    win.lm_studio_app = MagicMock()
+    win._open_running_web_app("ieditor", 7905, 8188)
+    win.launch_controller.open_running_app.assert_called_once_with(7905, 8188, win.config.cfg)
+
+    win._open_running_web_app("lm_studio_app", 7904, None)
+    win.lm_studio_app.open_running.assert_called_once_with(7904)
+    win.lm_studio_app.start.assert_not_called()
+    win.launch_controller.launch.assert_not_called()
+
+
 def test_get_running_port_comes_from_controller(win):
     win.launch_controller.running_port.return_value = 8188
     assert win._get_running_port() == 8188

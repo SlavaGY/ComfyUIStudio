@@ -11,9 +11,11 @@ from pathlib import Path
 import psutil
 
 from ...errors import ProcessStartError
+from .launch_mode import LM_STUDIO
 from .logging_setup import log
 from .managed_process import terminate_process_tree
 from .native_window import find_app_window, window_exists
+from .workloads import start_workload, track_native_window
 
 
 def find_lm_studio_executable() -> str:
@@ -91,11 +93,15 @@ class LmStudioProcess:
         valid, message = validate_lm_studio_executable(self.executable)
         if not valid:
             raise ProcessStartError(message)
-        existing = find_app_window(self.executable)
-        if existing:
-            self._adopt(*existing)
-        else:
+        def start_or_adopt():
+            existing = find_app_window(self.executable)
+            if existing:
+                self._adopt(*existing)
+                return self.identity
             self.proc = launch_lm_studio(self.executable)
+            return self.proc
+
+        start_workload(LM_STUDIO, None, start_or_adopt)
 
     def _adopt(self, hwnd, pid):
         identity = psutil.Process(pid)
@@ -117,6 +123,7 @@ class LmStudioProcess:
         found = find_app_window(self.executable, pids)
         if found:
             self._adopt(*found)
+            track_native_window(self.proc.pid, self.identity)
         return self.hwnd
 
     def is_running(self):

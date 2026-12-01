@@ -74,8 +74,6 @@ def test_home_flushes_new_path_and_launches_without_comfy(home, tmp_path):
     rvc = Mock()
     home.launch_requested.connect(comfy)
     home.rvc_launch_requested.connect(rvc)
-    home._comfy_busy = home._rvc_busy = True
-    home._refresh_launch_btn()
     assert home.launch_btn.isEnabled()
     home.launch_btn.click()
     launch.assert_called_once_with()
@@ -285,3 +283,35 @@ def test_foreign_window_uses_native_container_inside_clipping_viewport(qtbot, mo
     assert not page._container.isHidden()
     page.unload()
     assert page._viewport._container is None
+
+
+def test_running_apps_can_be_opened_without_using_launch_settings(home, monkeypatch):
+    from comfyui_studio.launcher.ui import settings_page
+
+    ports = {"comfyui": 8188, "imagine": 7901, "ieditor": 7905}
+    listening = {7901, 7905}
+    monkeypatch.setattr(settings_page, "active_ports", lambda: ports)
+    monkeypatch.setattr(settings_page, "is_port_in_use", listening.__contains__)
+    home._web_apps_task._spawn = lambda worker: worker()
+    opened = Mock()
+    launched = Mock()
+    home.web_app_open_requested.connect(opened)
+    home.launch_requested.connect(launched)
+
+    home._poll_web_apps()
+    assert not home.web_apps_row.isHidden()
+    home.web_apps_combo.setCurrentIndex(home.web_apps_combo.findData("ieditor"))
+    home.web_apps_open_btn.click()
+    opened.assert_called_once_with("ieditor", 7905, 8188)
+    launched.assert_not_called()
+    assert home.selected_mode() == "lm_studio"
+
+    listening.remove(7905)
+    home.web_apps_open_btn.click()
+    opened.assert_called_once()
+    assert home.web_apps_combo.findData("ieditor") == -1
+    assert home.status_label.text() == "Подприложение уже остановлено."
+
+    listening.clear()
+    home._poll_web_apps()
+    assert home.web_apps_row.isHidden()

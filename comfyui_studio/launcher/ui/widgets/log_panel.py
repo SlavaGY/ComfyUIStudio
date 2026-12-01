@@ -1,5 +1,5 @@
 """
-Панель лога последнего запуска ComfyUI (переиспользуется на странице
+Панель журнала процессов Studio (переиспользуется на странице
 настроек).
 
 Вынесено из comfyui_launcher.py (этап 1 дорожной карты).
@@ -15,7 +15,7 @@ MAX_LOG_PANEL_LINES = 2000
 
 
 class LogPanel(QGroupBox):
-    def __init__(self, loc=None, title="Лог последнего запуска ComfyUI", parent=None):
+    def __init__(self, loc=None, title="Журнал процессов", parent=None):
         self.loc = loc
         self._title_ru = title
         super().__init__(self._tr(title), parent)

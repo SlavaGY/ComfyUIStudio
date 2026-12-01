@@ -7,6 +7,7 @@ import sys
 from ...errors import ProcessStartError
 from ...ieditor.__main__ import IEDITOR_CLI_FLAG
 from .constants import PROJECT_ROOT
+from .launch_mode import IEDITOR
 from .logging_setup import log
 from .managed_process import ManagedProcess, find_missing_modules
 
@@ -49,10 +50,12 @@ def resolve_ieditor_launch(host, port, comfy_host, comfy_port):
 
 class IEditorProcess(ManagedProcess):
     label = "IEditor"
+    workload_mode = IEDITOR
 
     def __init__(self, host, port, comfy_host, comfy_port):
         super().__init__()
         self.host, self.port = host, port
+        self.workload_port = port
         self.comfy_host, self.comfy_port = comfy_host, comfy_port
 
     def start(self):

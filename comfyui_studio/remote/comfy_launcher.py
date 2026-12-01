@@ -35,9 +35,13 @@ from typing import Optional
 
 from ..launcher.core.comfy_api import ComfyAPIClient
 from ..launcher.core.config import build_extra_launch_args, load_config, prepare_launch_script
+from ..launcher.core.constants import APP_DIR
+from ..launcher.core.launch_mode import COMFYUI
 from ..launcher.core.logging_setup import log
 from ..launcher.core.managed_process import ManagedProcess
+from ..launcher.core.workloads import WorkloadConflict, active_port
 from .process_by_port import find_pid_listening_on_port, kill_pid_tree
+from .process_output import start_logged
 from .state import runtime
 
 _lock = threading.Lock()
@@ -58,6 +62,7 @@ class _RemoteComfyProcess(ManagedProcess):
     аварии пишет в лог Studio сам ManagedProcess."""
 
     label = "ComfyUI"
+    workload_mode = COMFYUI
 
     def start(self, launch_script, cwd, env):
         self._spawn_streamed(["cmd.exe", "/c", launch_script], cwd=cwd, env=env)
@@ -88,7 +93,9 @@ def comfyui_status(port: Optional[int] = None) -> str:
     `runtime.comfy_port`, а не полагается на cfg["port"] по умолчанию."""
     if is_comfyui_running(port):
         return "running"
-    if _process is not None and _process.is_running():
+    if (_process is not None and _process.is_running()) or (
+        port is not None and active_port(COMFYUI) == port
+    ):
         return "starting"
     return "stopped"
 
@@ -138,7 +145,10 @@ def start_comfyui(port: Optional[int] = None) -> None:
             )
 
         try:
-            launch_script = prepare_launch_script(root_path, script, build_extra_launch_args(cfg))
+            launch_script = prepare_launch_script(
+                root_path, script, build_extra_launch_args(cfg),
+                target_path=os.path.join(APP_DIR, "_launch_remote.bat"),
+            )
         except OSError as e:
             raise RuntimeError(f"Не удалось подготовить скрипт запуска ComfyUI: {e}")
 
@@ -150,8 +160,13 @@ def start_comfyui(port: Optional[int] = None) -> None:
         log.info("Запуск ComfyUI через Remote: %s (cwd=%s)", launch_script, root_path)
         _last_error = None
         proc = _RemoteComfyProcess()
+        proc.workload_port = cfg.get("port")
         try:
-            proc.start(launch_script, root_path, env)
+            start_logged(proc, launch_script, root_path, env)
+        except WorkloadConflict as error:
+            if error.mode == COMFYUI and error.port == proc.workload_port:
+                return
+            raise
         except OSError as e:
             # НОВОЕ по сравнению с ComfyProcess/ImagineProcess (те не
             # оборачивают Popen) -- здесь ошибка иначе улетела бы наружу

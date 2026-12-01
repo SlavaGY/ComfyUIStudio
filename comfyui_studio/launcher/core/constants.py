@@ -49,6 +49,7 @@ WEBENGINE_PROFILE_DIR = os.path.join(APP_DIR, "webengine_profile")
 LAUNCH_SCRIPT_TMP = os.path.join(APP_DIR, "_launch_current.bat")
 COMFY_LOG_PATH = os.path.join(APP_DIR, "comfyui_last_run.log")
 APP_LOG_PATH = os.path.join(APP_DIR, "launcher.log")
+REMOTE_APPS_LOG_PATH = os.path.join(APP_DIR, "remote_apps.log")
 RVC_LOG_PATH = os.path.join(APP_DIR, "rvc_last_run.log")
 
 DEFAULT_CONFIG = {

@@ -117,3 +117,32 @@ def test_start_replaces_process_that_exited_between_checks(qtbot):
     process.start.assert_called_once()
     process.is_running.return_value = False
     controller.stop()
+
+
+def test_open_running_chat_attaches_to_live_port_without_starting(qtbot):
+    cfg = {"lm_studio": {"ui_port": 7864}}
+    config = Mock(cfg=cfg)
+    process = Mock(port=7904)
+    process.attach.return_value = True
+    factory = Mock(return_value=process)
+    controller = LmStudioAppController(config, process_factory=factory)
+    controller._task._spawn = lambda worker: worker()
+    with qtbot.waitSignal(controller.ready, timeout=1000) as opened:
+        controller.open_running(7904)
+    assert opened.args == [7904]
+    assert controller.state == "running"
+    assert cfg["lm_studio"]["ui_port"] == 7864
+    factory.assert_called_once_with({"lm_studio": {"ui_port": 7904}})
+    process.start.assert_not_called()
+    controller._timer.stop()
+
+
+def test_open_running_chat_does_not_launch_a_chat_that_has_exited(qtbot):
+    process = Mock()
+    process.attach.return_value = False
+    controller = LmStudioAppController(Mock(cfg={}), process_factory=Mock(return_value=process))
+    controller._task._spawn = lambda worker: worker()
+    with qtbot.assertNotEmitted(controller.ready):
+        controller.open_running(7904)
+    assert controller.state == "failed"
+    process.start.assert_not_called()

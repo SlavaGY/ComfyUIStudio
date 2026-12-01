@@ -22,13 +22,17 @@ set_remote_devices / show_remote_devices_error (это SettingsPage).
 
 from __future__ import annotations
 
+import os
 import threading
 import urllib.error
+from pathlib import Path
 
+from PySide6 import QtCore
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from ..core.background import BackgroundTask
 from ..core.config import load_config
+from ..core.constants import REMOTE_APPS_LOG_PATH
 from ..core.logging_setup import log
 from ..core.remote_net import (
     call_local_api,
@@ -59,6 +63,7 @@ class RemoteController(QObject):
     # Выполнить callable в потоке получателя (GUI). Сигнал, а не QTimer
     # .singleShot из рабочего потока: у того нет цикла событий.
     _result_ready = Signal(object)
+    log_line = Signal(str)
 
     def __init__(self, view, parent=None, spawn=None, config=None, ssh_setup=None):
         """config — общий ConfigStore; без него (отдельное использование)
@@ -82,6 +87,40 @@ class RemoteController(QObject):
         # действовала и здесь.
         self._ready_probe = BackgroundTask(self, spawn=lambda fn: self._spawn(fn))
         self._result_ready.connect(self._run_callback)
+        self._app_log_path = Path(REMOTE_APPS_LOG_PATH)
+        self._app_log_inode = None
+        self._app_log_offset = 0
+        try:
+            stat = self._app_log_path.stat()
+            self._app_log_inode = stat.st_ino
+            self._app_log_offset = stat.st_size
+        except OSError:
+            pass
+        self._app_log_timer = QtCore.QTimer(self)
+        self._app_log_timer.setInterval(500)
+        self._app_log_timer.timeout.connect(self._read_app_log)
+        if QtCore.QCoreApplication.instance() is not None:
+            self._app_log_timer.start()
+
+    def _read_app_log(self):
+        try:
+            # Close the file after each poll so Remote can rotate it on Windows.
+            with self._app_log_path.open("rb") as stream:
+                stat = os.fstat(stream.fileno())
+                if stat.st_ino != self._app_log_inode or stat.st_size < self._app_log_offset:
+                    self._app_log_inode = stat.st_ino
+                    self._app_log_offset = 0
+                stream.seek(self._app_log_offset)
+                chunk = stream.read(64 * 1024)
+                last_newline = chunk.rfind(b"\n")
+                if last_newline >= 0:
+                    self._app_log_offset += last_newline + 1
+                    text = chunk[:last_newline + 1].decode("utf-8", errors="replace")
+                    self.log_line.emit(text.rstrip("\r\n"))
+                elif chunk and len(chunk) == 64 * 1024:
+                    self._app_log_offset += len(chunk)
+        except OSError:
+            pass
 
     # -- состояние -------------------------------------------------------
 

@@ -98,6 +98,7 @@ def test_unpaired_and_revoked_phones_cannot_access_editor_assets_or_upload(phone
         assert client.get(path).status_code == 401
     assert not calls
     assert client.get("/apps/ieditor/?token=" + token).status_code == 200
+    assert "token" not in calls[-1].url.params
     device_store.revoke_device(device)
     assert client.get("/apps/ieditor/js/app.js").status_code == 401
     assert client.post("/apps/ieditor/api/upload-image", files={"file": ("photo.png", PNG)}).status_code == 401

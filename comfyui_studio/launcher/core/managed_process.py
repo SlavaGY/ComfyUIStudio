@@ -21,12 +21,15 @@ is_running(), exit_code(), stop(), атрибуты proc/host/port/...
 from __future__ import annotations
 
 import importlib.util
+import os
 import subprocess
 import sys
 import threading
 from collections import deque
+from collections.abc import Callable
 
 from .logging_setup import log
+from .workloads import start_workload
 
 # Сколько последних символов вывода подпроцесса писать в лог при
 # аварийном завершении: хватает на traceback обычной длины и не
@@ -129,6 +132,9 @@ class ManagedProcess:
     """
 
     label = "process"
+    workload_mode: str | None = None
+    workload_port: int | None = None
+    on_output_line: Callable[[str], None] | None = None
 
     # PID процессов, которые остановил сам лаунчер (stop()): их ненулевой
     # код выхода -- не авария, и _on_failed_exit() для них не зовётся.
@@ -148,7 +154,13 @@ class ManagedProcess:
             "creationflags",
             subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
         )
-        self.proc = subprocess.Popen(cmd, **popen_kwargs)
+        if self.workload_mode is None:
+            self.proc = subprocess.Popen(cmd, **popen_kwargs)
+        else:
+            self.proc = start_workload(
+                self.workload_mode, self.workload_port,
+                lambda: subprocess.Popen(cmd, **popen_kwargs),
+            )
         return self.proc
 
     def _spawn_captured(self, cmd, cwd=None, env=None):
@@ -221,10 +233,13 @@ class ManagedProcess:
         (Imagine, Imagine Pony, Remote, Remote-запуск ComfyUI), чей вывод
         иначе копится всю сессию. По завершении хвост при аварии пишется
         в лог -- тот же контракт, что у _watch_exit (см. _stream_output)."""
+        child_env = dict(os.environ if env is None else env)
+        child_env["PYTHONUNBUFFERED"] = "1"
+        child_env.setdefault("PYTHONIOENCODING", "utf-8")
         proc = self._spawn(
             cmd,
             cwd=cwd,
-            env=env,
+            env=child_env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
@@ -248,7 +263,10 @@ class ManagedProcess:
         try:
             if proc.stdout:
                 for line in proc.stdout:
-                    tail.append(line.rstrip("\r\n"))
+                    line = line.rstrip("\r\n")
+                    tail.append(line)
+                    if self.on_output_line is not None:
+                        self.on_output_line(line)
         except (OSError, ValueError):
             log.exception("Не удалось прочитать вывод процесса %s", self.label)
         finally:

@@ -66,7 +66,9 @@ TRANSLATIONS = {
         "Не удалось загрузить интерфейс. Остановите сервер и запустите его снова.": (
             "Could not load the interface. Stop the server and start it again."
         ),
-        "Лог последнего запуска ComfyUI": "Last ComfyUI launch log",
+        "Журнал процессов": "Process log",
+        "Запущенные подприложения": "Running apps",
+        "Подприложение уже остановлено.": "This app has already stopped.",
         "Тема оформления:": "Theme:",
         "Язык интерфейса:": "Language:",
         "Синхронизировать тему ComfyUI с темой приложения (ближайший встроенный вариант)": (
@@ -144,7 +146,6 @@ TRANSLATIONS = {
         "Открыть папку с логами": "Open logs folder",
         "Очистить": "Clear",
         "ComfyUI уже запущен": "ComfyUI is already running",
-        "Открыть ComfyUI": "Open ComfyUI",
         "Остановить": "Stop",
         "\u2190 Настройки": "\u2190 Settings",
         "Вернуться к настройкам, не останавливая ComfyUI": (

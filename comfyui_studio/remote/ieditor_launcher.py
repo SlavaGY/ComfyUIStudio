@@ -8,8 +8,11 @@ import urllib.error
 import urllib.request
 
 from ..launcher.core.ieditor_process import IEditorProcess, check_ieditor_port
+from ..launcher.core.launch_mode import IEDITOR
+from ..launcher.core.workloads import active_port
 from . import comfy_launcher
 from .process_by_port import find_pid_listening_on_port, kill_pid_tree
+from .process_output import start_logged
 from .state import runtime
 
 _lock = threading.Lock()
@@ -37,7 +40,8 @@ def status():
         return "stopped"
     if is_ready(runtime.ieditor_port):
         return "running"
-    if _awaiting_comfy or (_process is not None and _process.is_running()):
+    if (_awaiting_comfy or (_process is not None and _process.is_running())
+            or active_port(IEDITOR) == runtime.ieditor_port):
         return "starting"
     return "stopped"
 
@@ -76,7 +80,7 @@ def _spawn():
         host="127.0.0.1", port=runtime.ieditor_port,
         comfy_host=runtime.comfy_host, comfy_port=runtime.comfy_port,
     )
-    process.start()
+    start_logged(process)
     _process = process
 
 

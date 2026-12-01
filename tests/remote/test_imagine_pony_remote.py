@@ -115,6 +115,8 @@ def test_proxy_404_when_pony_not_registered(proxy_client):
 
 
 class FakePonyProcess:
+    label = "Imagine Pony"
+
     instances = []
 
     def __init__(self, **kw):

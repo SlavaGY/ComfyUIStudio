@@ -12,6 +12,7 @@ import psutil
 from ...errors import ProcessStartError
 from ...lm_studio.__main__ import LM_STUDIO_CLI_FLAG
 from .constants import APP_DIR, CONFIG_PATH, PROJECT_ROOT
+from .launch_mode import LM_STUDIO_APP
 from .managed_process import ManagedProcess, find_missing_modules
 from .rvc_process import is_port_in_use
 
@@ -37,27 +38,37 @@ def is_app_ready(port):
 
 class LmStudioAppProcess(ManagedProcess):
     label = "LM Studio · Studio"
+    workload_mode = LM_STUDIO_APP
 
     def __init__(self, cfg):
         super().__init__()
         self.port = app_port(cfg)
+        self.workload_port = self.port
         self._attached = None
+
+    def attach(self):
+        """Adopt the chat that is already listening on this port."""
+        if not is_app_ready(self.port):
+            return False
+        from ...remote.process_by_port import find_pid_listening_on_port
+
+        pid = find_pid_listening_on_port(self.port)
+        if pid is None:
+            return False
+        try:
+            self._attached = psutil.Process(pid)
+            self._attached.create_time()
+        except psutil.Error as error:
+            raise ProcessStartError("Не удалось подключиться к запущенному LM Studio.") from error
+        return True
 
     def start(self):
         missing = find_missing_modules(("fastapi", "uvicorn", "httpx", "pydantic", "pypdf"))
         if missing:
             raise ProcessStartError("Установите зависимости Studio: pip install .[imagine] (" + ", ".join(missing) + ")")
         if is_port_in_use(self.port):
-            if is_app_ready(self.port):
-                from ...remote.process_by_port import find_pid_listening_on_port
-                pid = find_pid_listening_on_port(self.port)
-                if pid is not None:
-                    try:
-                        self._attached = psutil.Process(pid)
-                        self._attached.create_time()  # Cache identity before PID reuse.
-                        return
-                    except psutil.Error as error:
-                        raise ProcessStartError("Не удалось подключиться к запущенному LM Studio.") from error
+            if self.attach():
+                return
             raise ProcessStartError(f"Порт приложения LM Studio {self.port} уже занят.")
         args = ["--port", str(self.port), "--config", CONFIG_PATH,
                 "--data-dir", os.path.join(APP_DIR, "lm_studio")]

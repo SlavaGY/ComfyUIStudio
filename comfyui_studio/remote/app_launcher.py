@@ -47,8 +47,11 @@ import time
 from typing import Optional
 
 from ..launcher.core.imagine_process import ImagineProcess, is_imagine_available
+from ..launcher.core.launch_mode import IMAGINE
+from ..launcher.core.workloads import active_port
 from . import comfy_launcher
 from .process_by_port import find_pid_listening_on_port, kill_pid_tree
+from .process_output import start_logged
 from .state import runtime
 
 _lock = threading.Lock()
@@ -93,7 +96,8 @@ def imagine_status() -> str:
         return "stopped"
     if is_imagine_available(runtime.imagine_port):
         return "running"
-    if _awaiting_comfy or (_process is not None and _process.is_running()):
+    if (_awaiting_comfy or (_process is not None and _process.is_running())
+            or active_port(IMAGINE) == runtime.imagine_port):
         # Первое условие -- ждём, пока поднимется ComfyUI, ПЕРЕД тем как
         # даже начать запускать Imagine; второе -- сам подпроцесс Imagine
         # уже поднят, но ещё не отвечает на HTTP. Терминалу оба случая
@@ -177,7 +181,7 @@ def _spawn_imagine_process() -> None:
         dev_mode=False,
         remote_port=runtime.port,
     )
-    proc.start()  # может бросить RuntimeError -- см. вызывающий код ниже
+    start_logged(proc)  # может бросить RuntimeError -- см. вызывающий код ниже
     _process = proc
 
 

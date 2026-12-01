@@ -44,6 +44,7 @@ from collections import deque
 
 from ...errors import ProcessStartError
 from .constants import PROJECT_ROOT
+from .launch_mode import RVC
 from .logging_setup import log
 from .managed_process import EXIT_TAIL_CHARS, ManagedProcess
 
@@ -339,6 +340,7 @@ class RvcProcess(ManagedProcess):
     """
 
     label = "Ultimate RVC"
+    workload_mode = RVC
 
     def __init__(self, settings, log_path=None, base_env=None, mode=MODE_GRADIO,
                  data_dir=None, on_line=None):
@@ -348,6 +350,7 @@ class RvcProcess(ManagedProcess):
         super().__init__()
         self.settings = dict(settings)
         self.port = self.settings["port"]
+        self.workload_port = self.port
         self.log_path = log_path
         self.base_env = base_env
         self.mode = mode

@@ -14,7 +14,7 @@ ComfyUISettingsPage (ui/settings/comfyui_page.py).
 
 import gc
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QGroupBox,
@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 
 from comfyui_studio.themes.theme_manager import ThemeManager
 
+from ..core.background import BackgroundTask
 from ..core.config import validate_portable_root
 from ..core.config_store import ConfigStore
 from ..core.external_apps import (
@@ -37,6 +38,10 @@ from ..core.external_apps import (
     resolve_external_launch,
 )
 from ..core.launch_mode import (
+    COMFYUI,
+    IEDITOR,
+    IMAGINE,
+    IMAGINE_PONY,
     LM_STUDIO,
     LM_STUDIO_APP,
     MODES,
@@ -46,15 +51,30 @@ from ..core.launch_mode import (
     normalize_mode,
 )
 from ..core.logging_setup import log
+from ..core.rvc_process import is_port_in_use
+from ..core.workloads import active_port, active_ports
 from ..integration.tool_registry import IN_PROCESS_WINDOW_FACTORIES, ON_CLOSE_CALLBACKS
 from .settings.app_settings_dialog import AppSettingsDialog
 from .widgets.log_panel import LogPanel
 from .widgets.resource_bar import ResourceBar
 
+_WEB_APP_MODES = (IMAGINE, IMAGINE_PONY, IEDITOR, LM_STUDIO_APP)
+
+
+def _find_ready_web_apps():
+    ports = active_ports()
+    # The servers listen after startup. Check TCP so this poll does not
+    # produce an HTTP access-log entry on every refresh.
+    return ports.get(COMFYUI), {
+        mode: ports[mode]
+        for mode in _WEB_APP_MODES
+        if mode in ports and is_port_in_use(ports[mode])
+    }
+
 
 class SettingsPage(QWidget):
     launch_requested = Signal(dict)
-    open_running_requested = Signal()
+    web_app_open_requested = Signal(str, int, object)
     stop_requested = Signal()
     cancel_requested = Signal()
     # Режим запуска (список рядом с «Запустить»): сменился / запуск RVC-режима.
@@ -105,9 +125,6 @@ class SettingsPage(QWidget):
         # там теперь окно реально уничтожается по закрытию и запись
         # удаляется из кэша, а не просто "скрывается" навсегда.
         self._child_windows: dict = {}
-        # Занятость по сервисам: кнопка «Запустить» блокируется только если
-        # занят сервис ВЫБРАННОГО режима (ComfyUI и RVC независимы -- пока
-        # работает один, второй можно запускать).
         self._comfy_busy = False
         self._comfy_launching = False
         self._rvc_busy = False
@@ -125,9 +142,6 @@ class SettingsPage(QWidget):
         self.running_label.setStyleSheet("color: #6fbf73; font-weight: bold;")
         running_row.addWidget(self.running_label)
         running_row.addStretch(1)
-        self.open_running_btn = QPushButton(self._tr("Открыть ComfyUI"))
-        self.open_running_btn.clicked.connect(self.open_running_requested.emit)
-        running_row.addWidget(self.open_running_btn)
         self.stop_running_btn = QPushButton(self._tr("Остановить"))
         self.stop_running_btn.clicked.connect(self.stop_requested.emit)
         running_row.addWidget(self.stop_running_btn)
@@ -165,6 +179,26 @@ class SettingsPage(QWidget):
         lm_row.addWidget(self.lm_studio_stop_btn)
         root.addWidget(self.lm_studio_running_bar)
         self.lm_studio_running_bar.hide()
+
+        self.web_apps_row = QWidget()
+        web_apps_layout = QHBoxLayout(self.web_apps_row)
+        web_apps_layout.setContentsMargins(0, 0, 0, 0)
+        self.web_apps_label = QLabel(self._tr("Запущенные подприложения"))
+        self.web_apps_label.setWordWrap(True)
+        web_apps_layout.addWidget(self.web_apps_label, 1)
+        self.web_apps_combo = QComboBox()
+        self.web_apps_combo.setAccessibleName(self.web_apps_label.text())
+        web_apps_layout.addWidget(self.web_apps_combo)
+        self.web_apps_open_btn = QPushButton(self._tr("Открыть"))
+        self.web_apps_open_btn.clicked.connect(self._open_selected_web_app)
+        web_apps_layout.addWidget(self.web_apps_open_btn)
+        root.addWidget(self.web_apps_row)
+        self.web_apps_row.hide()
+
+        self._web_apps_task = BackgroundTask(self)
+        self._web_apps_timer = QTimer(self, interval=1500)
+        self._web_apps_timer.timeout.connect(self._poll_web_apps)
+        self._web_app_to_open = None
 
         # Единое дерево настроек (этап 4) -- построено сразу, а не лениво
         # по первому открытию: General-страница внутри должна быть готова
@@ -272,6 +306,48 @@ class SettingsPage(QWidget):
         btn_row.addWidget(self.launch_btn)
         root.addLayout(btn_row)
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._web_apps_timer.start()
+        self._poll_web_apps()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self._web_apps_timer.stop()
+        self._web_apps_task.cancel()
+        self._web_app_to_open = None
+        self.web_apps_open_btn.setEnabled(True)
+
+    def _poll_web_apps(self):
+        self._web_apps_task.run(_find_ready_web_apps, self._update_web_apps)
+
+    def _open_selected_web_app(self):
+        self._web_app_to_open = self.web_apps_combo.currentData()
+        if self._web_app_to_open is not None:
+            self.web_apps_open_btn.setEnabled(False)
+            self._web_apps_task.cancel()
+            self._poll_web_apps()
+
+    def _update_web_apps(self, result, error):
+        pending = self._web_app_to_open
+        self._web_app_to_open = None
+        self.web_apps_open_btn.setEnabled(True)
+        comfy_port, apps = result if error is None else (None, {})
+        # The local LM Studio bar already offers Open for an attached chat.
+        available = tuple(mode for mode in apps if mode != LM_STUDIO_APP or not self._lm_studio_busy)
+        before = tuple(self.web_apps_combo.itemData(i) for i in range(self.web_apps_combo.count()))
+        if available != before:
+            selected = self.web_apps_combo.currentData()
+            self.web_apps_combo.clear()
+            for mode in available:
+                self.web_apps_combo.addItem(self._tr(mode_label(mode)), mode)
+            self.web_apps_combo.setCurrentIndex(max(0, self.web_apps_combo.findData(selected)))
+        self.web_apps_row.setVisible(bool(available))
+        if pending in apps:
+            self.web_app_open_requested.emit(pending, apps[pending], comfy_port)
+        elif pending is not None:
+            self.set_status(self._tr("Подприложение уже остановлено."))
+
     # -- режим запуска ----------------------------------------------------
 
     def _fill_mode_combo(self, current):
@@ -295,8 +371,8 @@ class SettingsPage(QWidget):
 
     def _refresh_launch_btn(self):
         mode = self.selected_mode()
-        busy = self._lm_studio_busy if is_lm_studio_mode(mode) else (
-            self._rvc_busy if is_rvc_mode(mode) else self._comfy_busy
+        busy = self._comfy_launching or self._rvc_busy or (
+            is_lm_studio_mode(mode) and self._lm_studio_busy
         )
         self.launch_btn.setEnabled(not busy)
 
@@ -429,7 +505,6 @@ class SettingsPage(QWidget):
         LogPanel/AppSettingsDialog) после смены языка — сам по себе выбор
         языка не обновляет текст уже созданных виджетов."""
         self.running_label.setText(self._tr("ComfyUI уже запущен"))
-        self.open_running_btn.setText(self._tr("Открыть ComfyUI"))
         self.stop_running_btn.setText(self._tr("Остановить"))
         self.settings_btn.setText(self._tr("Настройки..."))
         self.settings_dialog.retranslate_ui()
@@ -441,6 +516,9 @@ class SettingsPage(QWidget):
         self.rvc_stop_btn.setText(self._tr("Остановить"))
         self.lm_studio_open_btn.setText(self._tr("Открыть"))
         self.lm_studio_stop_btn.setText(self._tr("Остановить"))
+        self.web_apps_label.setText(self._tr("Запущенные подприложения"))
+        self.web_apps_combo.setAccessibleName(self.web_apps_label.text())
+        self.web_apps_open_btn.setText(self._tr("Открыть"))
         self._fill_mode_combo(self.selected_mode())
         self.cancel_launch_btn.setText(self._tr("Отмена"))
         self._refresh_external_status()
@@ -584,6 +662,10 @@ class SettingsPage(QWidget):
             self.rvc_launch_requested.emit(mode)
             return
         cfg = self.config.cfg
+        if self._comfy_busy or active_port(COMFYUI) is not None:
+            self.set_status("")
+            self.launch_requested.emit(cfg)
+            return
         root_path = cfg.get("root_path", "")
         ok, msg = validate_portable_root(root_path)
         if not ok:

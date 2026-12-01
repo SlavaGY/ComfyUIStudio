@@ -74,10 +74,15 @@ object SshSocksProxy {
      * значения, лишь бы не пересекалось с чем-то ещё в самом приложении. */
     const val LOCAL_PORT = 18080
 
+    @Volatile
     private var session: Session? = null
     private var serverSocket: ServerSocket? = null
     private val running = AtomicBoolean(false)
     private val executor = Executors.newCachedThreadPool()
+
+    @Volatile
+    var connectionAttempt = 0
+        private set
 
     @Volatile
     var lastError: String? = null
@@ -120,7 +125,7 @@ object SshSocksProxy {
         }
     }
 
-    fun isRunning(): Boolean = running.get()
+    fun isRunning(): Boolean = running.get() && session?.isConnected == true
 
     /**
      * Блокирующая (SSH-handshake + bind локального сокета) -- вызывающая
@@ -134,6 +139,7 @@ object SshSocksProxy {
     fun connect(host: String, port: Int, username: String, privateKeyPem: String, passphrase: String?, configStore: SshProxyConfigStore) {
         disconnect()
         lastError = null
+        connectionAttempt++
         try {
             val jsch = JSch()
             jsch.setHostKeyRepository(TofuHostKeyRepository(configStore))

@@ -34,11 +34,41 @@ class LmStudioAppController(QObject):
         self.state = state
         self.state_changed.emit(state, message)
 
-    def start(self):
+    def _discard_exited_process(self):
         if self._process is not None and not self._process.is_running():
             self._timer.stop()
             self._task.cancel()
             self._process = None
+
+    def open_running(self, port):
+        self._discard_exited_process()
+        if self._process is not None:
+            if self.state == "running" and self.port == port:
+                self.ready.emit(port)
+            return
+
+        cfg = self.config.cfg
+        process = self._factory({
+            **cfg,
+            "lm_studio": {**(cfg.get("lm_studio") or {}), "ui_port": port},
+        })
+        self._task.run(process.attach, lambda attached, error: self._on_attached(process, attached, error))
+
+    def _on_attached(self, process, attached, error):
+        if error is not None:
+            self._state("failed", str(error))
+            return
+        if not attached:
+            self._state("failed", self._tr("Подприложение уже остановлено."))
+            return
+        self._process = process
+        self.port = process.port
+        self._timer.start()
+        self._state("running", self._tr("LM Studio запущен"))
+        self.ready.emit(self.port)
+
+    def start(self):
+        self._discard_exited_process()
         if self._process is not None:
             if self.state == "running":
                 self.ready.emit(self.port)
@@ -48,6 +78,7 @@ class LmStudioAppController(QObject):
                 self._timer.start()
                 self._check()
             return
+        self._task.cancel()
         try:
             process = self._factory(self.config.cfg)
             process.start()

@@ -20,8 +20,11 @@ from typing import Optional
 
 from ..launcher.core.imagine_pony_process import ImaginePonyProcess
 from ..launcher.core.imagine_process import is_imagine_available
+from ..launcher.core.launch_mode import IMAGINE_PONY
+from ..launcher.core.workloads import active_port
 from . import comfy_launcher
 from .process_by_port import find_pid_listening_on_port, kill_pid_tree
+from .process_output import start_logged
 from .state import runtime
 
 _lock = threading.Lock()
@@ -42,7 +45,8 @@ def pony_status() -> str:
     # привязан к самому Imagine.
     if is_imagine_available(runtime.imagine_pony_port):
         return "running"
-    if _awaiting_comfy or (_process is not None and _process.is_running()):
+    if (_awaiting_comfy or (_process is not None and _process.is_running())
+            or active_port(IMAGINE_PONY) == runtime.imagine_pony_port):
         return "starting"
     return "stopped"
 
@@ -95,7 +99,7 @@ def _spawn() -> None:
         comfy_host=runtime.comfy_host,
         comfy_port=runtime.comfy_port,
     )
-    proc.start()
+    start_logged(proc)
     _process = proc
 
 

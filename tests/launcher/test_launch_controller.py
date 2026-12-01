@@ -434,3 +434,36 @@ def test_pony_start_error_rolls_back_both_processes(env):
     assert "Не удалось запустить Imagine Pony" in status and "порт занят" in status
     env.iw.start.assert_not_called()
     assert env.signals == []
+
+
+def test_additional_apps_reuse_the_backend_and_can_be_reopened(env):
+    env.ctl.launch(dict(env.cfg, interface="imagine"))
+    env.cw.ready.emit()
+    env.iw.ready.emit()
+    first = env.imagine.instances[0]
+    first.port = 7870
+
+    env.ctl.launch(dict(env.cfg, interface="imagine_pony", port=9000))
+    second = env.pony.instances[0]
+    assert second.kwargs["comfy_port"] == 8188
+    env.iw.ready.emit()
+    env.ctl.launch(dict(env.cfg, interface="imagine"))
+
+    assert env.signals == [("imagine_ready", 7870), ("imagine_ready", 7862), ("imagine_ready", 7870)]
+    assert len(env.comfy.instances) == len(env.imagine.instances) == 1
+    assert first.is_running() and second.is_running()
+    env.ctl.stop()
+    assert first.stopped and second.stopped and env.comfy.instances[0].stopped
+
+
+def test_cancelling_an_additional_app_keeps_the_existing_session(env):
+    env.ctl.launch(dict(env.cfg, interface="imagine"))
+    env.cw.ready.emit()
+    env.iw.ready.emit()
+    env.ctl.launch(dict(env.cfg, interface="imagine_pony"))
+    env.ctl.cancel()
+
+    assert env.pony.instances[0].stopped
+    assert env.imagine.instances[0].is_running()
+    assert env.comfy.instances[0].is_running()
+    env.view.set_server_running.assert_called_with(True, 8188)
