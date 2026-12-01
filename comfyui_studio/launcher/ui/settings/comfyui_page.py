@@ -285,8 +285,11 @@ class ComfyUISettingsPage(QWidget):
             self, self._tr("Выберите папку ComfyUI_windows_portable")
         )
         if chosen:
-            self.path_edit.setText(chosen)
-            self._refresh_scripts()
+            self.set_root_path(chosen)
+
+    def set_root_path(self, root_path):
+        self.path_edit.setText(root_path)
+        self._refresh_scripts()
 
     def _refresh_scripts(self):
         scripts = find_run_scripts(self.path_edit.text().strip())

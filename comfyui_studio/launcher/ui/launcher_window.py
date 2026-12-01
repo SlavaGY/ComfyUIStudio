@@ -20,14 +20,25 @@ from PySide6.QtWidgets import (
 from comfyui_studio.i18n import LocalizationManager
 from comfyui_studio.themes.theme_manager import ThemeManager
 
+from ..core.background import BackgroundTask
+from ..core.comfy_api import ComfyAPIClient
 from ..core.comfy_process import ProcessLogBridge
 from ..core.config import take_load_warning
 from ..core.config_store import ConfigStore
 from ..core.constants import APP_NAME, PROJECT_ROOT
-from ..core.launch_mode import LM_STUDIO_APP, RVC, RVC_GRADIO, normalize_mode, rvc_process_kind
+from ..core.launch_mode import (
+    COMFYUI,
+    IEDITOR,
+    LM_STUDIO_APP,
+    RVC,
+    RVC_GRADIO,
+    normalize_mode,
+    rvc_process_kind,
+)
 from ..core.logging_setup import ICON_PATH, log, set_console_log_level
 from ..core.rvc_process import MODE_APP, MODE_GRADIO, rvc_settings
 from ..core.system_monitor import ResourceMonitor
+from ..core.workloads import active_port
 from ..integration.comfy_theme import COMFY_PALETTE_MAP
 from .browser_page import BrowserPage
 from .launch_controller import LaunchController
@@ -64,6 +75,8 @@ class MainWindow(QMainWindow):
         # core/logging_setup.set_console_log_level (этап 4 дорожной карты)
         set_console_log_level(self.config.get("log_level", "INFO"))
         self._quitting = False
+        self._stop_queue_task = BackgroundTask(self)
+        self._stop_confirmation_pending = False
         # НОВОЕ: см. restart_studio()/closeEvent() ниже -- этап 4
         # дорожной карты, доработка по замечанию пользователя (кнопки
         # выхода/перезапуска ВСЕЙ Studio вместо тех же кнопок только для
@@ -80,6 +93,8 @@ class MainWindow(QMainWindow):
 
         self.settings_page = SettingsPage(self.config, theme_manager, loc)
         self.browser_page = BrowserPage(loc)
+        self._browser_mode = None
+        self.browser_page.load_finished.connect(self._sync_comfy_theme_after_load)
 
         # Ultimate RVC (этап RVC-1): своя страница браузера (свой профиль
         # WebEngine) -- ComfyUI и RVC могут работать одновременно, и
@@ -123,7 +138,7 @@ class MainWindow(QMainWindow):
             parent=self,
         )
         self.launch_controller.comfy_ready.connect(self._show_comfyui_browser)
-        self.launch_controller.imagine_ready.connect(self._show_imagine_browser)
+        self.launch_controller.web_app_ready.connect(self._show_web_app_browser)
         self.settings_page.launch_requested.connect(self._on_launch)
         self.settings_page.web_app_open_requested.connect(self._open_running_web_app)
         self.settings_page.cancel_requested.connect(self._on_cancel_launch)
@@ -246,34 +261,28 @@ class MainWindow(QMainWindow):
         if mode == LM_STUDIO_APP:
             self.lm_studio_app.open_running(port)
         else:
-            self.launch_controller.open_running_app(port, comfy_port, self.config.cfg)
+            self.launch_controller.open_running_app(mode, port, comfy_port, self.config.cfg)
 
     def _show_comfyui_browser(self):
         log.info("Открываю встроенный браузер на ComfyUI")
         self.settings_page.hide_launch_progress()
+        self._browser_mode = COMFYUI
         self.browser_page.load(self._session_cfg()["port"])
         self.stack.setCurrentWidget(self.browser_page)
 
-        # Подстраховка: применяем текущую тему сразу после того, как
-        # страница реально догрузится (а не только то, что уже успели
-        # записать в comfy.settings.json до старта сервера) — на случай,
-        # если тема приложения поменялась между сохранением конфига и
-        # фактическим стартом сервера.
-        if self._session_cfg().get("sync_comfy_theme"):
-            self.browser_page._page.loadFinished.connect(self._sync_comfy_theme_once)
-
-    def _show_imagine_browser(self, port):
-        self.browser_page.load(port)
+    def _show_web_app_browser(self, mode, port):
+        self._browser_mode = mode
+        self.browser_page.load(port, allow_downloads=mode == IEDITOR)
         self.stack.setCurrentWidget(self.browser_page)
 
-    def _sync_comfy_theme_once(self, ok):
+    def _sync_comfy_theme_after_load(self, ok):
         if ok:
             self._on_app_theme_applied(self.theme_manager.current_theme())
 
     def _on_app_theme_applied(self, theme_name):
         """Живая, без перезапуска, синхронизация палитры ComfyUI при смене
         темы приложения — см. apply_color_palette() в BrowserPage."""
-        if not self._session_cfg().get("sync_comfy_theme"):
+        if self._browser_mode != COMFYUI or not self._session_cfg().get("sync_comfy_theme"):
             return
         if not self.launch_controller.is_comfy_running():
             return
@@ -281,15 +290,49 @@ class MainWindow(QMainWindow):
         self.browser_page.apply_color_palette(palette)
 
     def _show_settings_keep_running(self):
-        # "Настройки" из окна браузера — сервер продолжает работать.
         running = self.launch_controller.is_comfy_running()
         self.settings_page.set_server_running(running, self._session_cfg().get("port"))
         self.stack.setCurrentWidget(self.settings_page)
 
     def _stop_and_show_settings(self):
-        self.browser_page.unload()
-        self.launch_controller.stop()
-        self.stack.setCurrentWidget(self.settings_page)
+        if self._quitting or self._stop_confirmation_pending:
+            return
+        self._stop_confirmation_pending = True
+        self._stop_queue_task.run(
+            lambda: ComfyAPIClient().get_queue(port=self._get_running_port() or active_port(COMFYUI)),
+            self._confirm_stop_and_show_settings,
+        )
+
+    def _confirm_stop_and_show_settings(self, queue, error):
+        try:
+            if self._quitting:
+                return
+            tr = self.settings_page._tr
+            title = tr("Остановить ComfyUI")
+            message = tr("Остановить общий сервер ComfyUI и зависимые приложения?")
+            if queue is None or error is not None:
+                message += "\n\n" + tr("Не удалось получить состояние очереди ComfyUI.")
+            elif queue.running or queue.pending:
+                message += "\n\n" + tr(
+                    "Выполняемые задания — {}. Ожидающие задания — {}. "
+                    "Остановка прервёт выполнение и очистит очередь."
+                ).format(queue.running, queue.pending)
+
+            dialog = QMessageBox(QMessageBox.Warning, title, message, parent=self)
+            stop = dialog.addButton(title, QMessageBox.AcceptRole)
+            cancel = dialog.addButton(tr("Отмена"), QMessageBox.RejectRole)
+            dialog.setDefaultButton(cancel)
+            dialog.setEscapeButton(cancel)
+            dialog.exec()
+            confirmed = dialog.clickedButton() is stop
+            dialog.deleteLater()
+            if confirmed:
+                self.browser_page.unload()
+                self._browser_mode = None
+                self.launch_controller.stop()
+                self.stack.setCurrentWidget(self.settings_page)
+        finally:
+            self._stop_confirmation_pending = False
 
     # -- LM Studio ---------------------------------------------------------
 

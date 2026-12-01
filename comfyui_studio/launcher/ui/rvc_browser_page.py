@@ -1,43 +1,28 @@
-"""
-Встроенный браузер для веб-интерфейса Ultimate RVC (этап RVC-1).
-
-Та же страница, что у ComfyUI (BrowserPage: верхняя панель «← Настройки» /
-«⏹ Остановить» + QWebEngineView), но:
-
-  * свой профиль WebEngine (имя и папка хранилища), чтобы не делить
-    хранилище с ComfyUI -- см. атрибуты класса в BrowserPage;
-  * подписи кнопок про Ultimate RVC, а не ComfyUI;
-  * в классическом интерфейсе панель ресурсов скрыта;
-  * СКАЧИВАНИЕ ФАЙЛОВ. Gradio отдаёт результат (готовый кавер, голос) как
-    обычную загрузку, а QWebEngineView без обработчика downloadRequested
-    такие загрузки молча отменяет -- кнопка «скачать» в интерфейсе RVC
-    ничего бы не делала. Для ComfyUI это не нужно, поэтому в
-    BrowserPage обработчика нет. Сами результаты RVC и так сохраняет в
-    audio/output внутри своей папки -- скачивание нужно для удобства.
-"""
+"""Встроенный браузер Ultimate RVC со своим профилем и скачиванием файлов."""
 
 from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QStandardPaths
 from PySide6.QtWebEngineCore import QWebEngineProfile
-from PySide6.QtWidgets import QFileDialog
 
 from ..core.constants import APP_DIR
-from ..core.logging_setup import log
 from .browser_page import BrowserPage
 
 
 class RvcBrowserPage(BrowserPage):
     PROFILE_NAME = "ultimate_rvc"
     PROFILE_DIR = os.path.join(APP_DIR, "webengine_profile_rvc")
+    BACK_TEXT = "← Настройки"
+    STOP_TEXT = "⏹ Остановить"
     SETTINGS_TOOLTIP = "Вернуться к настройкам, не останавливая Ultimate RVC"
     STOP_TOOLTIP = "Остановить процесс Ultimate RVC"
 
     LEGACY_RESOURCES = False
+    DOWNLOADS_ENABLED = True
 
     def _on_profile_created(self, profile):
+        super()._on_profile_created(profile)
         # БЕЗ HTTP-кэша. Оба режима RVC (приложение Studio и оригинальный
         # Gradio) открываются по ОДНОМУ адресу -- 127.0.0.1:<порт RVC>, то есть
         # это один и тот же origin. С кэшем (по умолчанию он на диске, в
@@ -47,7 +32,6 @@ class RvcBrowserPage(BrowserPage):
         # находило свой API. Кэш чистим и отключаем: страницы локальные,
         # выигрыша от кэша нет.
         profile.setHttpCacheType(QWebEngineProfile.HttpCacheType.NoCache)
-        profile.downloadRequested.connect(self._on_download_requested)
         self._profile_ready = False
         profile.clearHttpCacheCompleted.connect(self._on_cache_cleared)
         profile.clearHttpCache()
@@ -55,17 +39,3 @@ class RvcBrowserPage(BrowserPage):
     def _on_cache_cleared(self):
         self._profile_ready = True
         self._load_pending_page()
-
-    def _on_download_requested(self, download):
-        downloads = QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)
-        suggested = os.path.join(downloads or "", download.downloadFileName())
-        path, _filter = QFileDialog.getSaveFileName(
-            self, self._tr("Сохранить файл"), suggested
-        )
-        if not path:
-            download.cancel()
-            return
-        download.setDownloadDirectory(os.path.dirname(path))
-        download.setDownloadFileName(os.path.basename(path))
-        download.accept()
-        log.info("Скачивание из Ultimate RVC: %s", path)

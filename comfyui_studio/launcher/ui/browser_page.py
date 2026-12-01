@@ -3,11 +3,12 @@
 import json
 import os
 
-from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtCore import QStandardPaths, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QPalette
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
+    QFileDialog,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from ...studio_appearance import LEGACY, interface_mode
 from ..core.constants import WEBENGINE_PROFILE_DIR
+from ..core.logging_setup import log
 from .widgets.resource_bar import ResourceBar
 from .widgets.studio_motion import BrowserLoadingScreen
 
@@ -63,12 +65,6 @@ class RestrictedWebPage(QWebEnginePage):
         return temp_page
 
 
-# --------------------------------------------------------------------------
-# Мониторинг ресурсов (CPU/RAM/GPU/температура/очередь ComfyUI)
-# --------------------------------------------------------------------------
-
-
-
 class BrowserPage(QWidget):
     # Имя/папка профиля WebEngine и подписи кнопок -- атрибуты класса, чтобы
     # другой сервис (Ultimate RVC, см. rvc_browser_page.py) мог показать
@@ -77,14 +73,17 @@ class BrowserPage(QWidget):
     # друг другу. Каждый сервис использует собственный профиль.
     PROFILE_NAME = "comfyui_launcher"
     PROFILE_DIR = WEBENGINE_PROFILE_DIR
-    SETTINGS_TOOLTIP = "Вернуться к настройкам, не останавливая ComfyUI"
+    BACK_TEXT = "← В лаунчер"
+    STOP_TEXT = "Остановить ComfyUI"
+    SETTINGS_TOOLTIP = "Вернуться в лаунчер. ComfyUI продолжит работу."
     STOP_TOOLTIP = "Остановить процесс ComfyUI"
     LEGACY_RESOURCES = True
+    DOWNLOADS_ENABLED = False
+    LOAD_ERROR_TEXT = "Не удалось загрузить интерфейс. Повторите загрузку страницы."
 
-    # Раздельные сигналы: "Настройки" НЕ останавливает сервер,
-    # "Остановить" — останавливает сервер.
     settings_requested = Signal()
     stop_requested = Signal()
+    load_finished = Signal(bool)
 
     def __init__(self, loc=None, parent=None):
         super().__init__(parent)
@@ -109,13 +108,13 @@ class BrowserPage(QWidget):
 
         self._top_row.addStretch(1)
 
-        self.settings_btn = QPushButton(self._tr("\u2190 Настройки"))
+        self.settings_btn = QPushButton(self._tr(self.BACK_TEXT))
         self.settings_btn.setToolTip(self._tr(self.SETTINGS_TOOLTIP))
         self.settings_btn.setFlat(True)
         self.settings_btn.clicked.connect(self.settings_requested.emit)
         self._top_row.addWidget(self.settings_btn)
 
-        self.stop_btn = QPushButton(self._tr("\u23F9 Остановить"))
+        self.stop_btn = QPushButton(self._tr(self.STOP_TEXT))
         self.stop_btn.setToolTip(self._tr(self.STOP_TOOLTIP))
         self.stop_btn.setFlat(True)
         self.stop_btn.clicked.connect(self.stop_requested.emit)
@@ -126,6 +125,7 @@ class BrowserPage(QWidget):
         self.view = QWebEngineView()
         self.view.setContextMenuPolicy(Qt.NoContextMenu)
         self.view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.view.renderProcessTerminated.connect(self._renderer_stopped)
         self._browser_stack = QStackedWidget()
         self._loading_label = QLabel(self._tr("Загрузка интерфейса..."))
         self._loading_label.setAlignment(Qt.AlignCenter)
@@ -137,10 +137,17 @@ class BrowserPage(QWidget):
         self._browser_stack.addWidget(self.view)
         layout.addWidget(self._browser_stack)
 
+        self._retry_btn = QPushButton(self._tr("Повторить загрузку"))
+        self._retry_btn.clicked.connect(self._retry)
+        layout.addWidget(self._retry_btn, alignment=Qt.AlignHCenter)
+        self._retry_btn.hide()
+
         self._profile = None
         self._page = None
         self._profile_ready = True
+        self._port = None
         self._pending_port = None
+        self._allow_downloads = False
         self._loading = False
         self._load_failed = False
         # True только когда встроенная страница ComfyUI реально
@@ -153,19 +160,23 @@ class BrowserPage(QWidget):
         return self.loc.tr(text) if self.loc is not None else text
 
     def retranslate_ui(self):
-        self.settings_btn.setText(self._tr("\u2190 Настройки"))
+        self.settings_btn.setText(self._tr(self.BACK_TEXT))
         self.settings_btn.setToolTip(self._tr(self.SETTINGS_TOOLTIP))
-        self.stop_btn.setText(self._tr("\u23F9 Остановить"))
+        self.stop_btn.setText(self._tr(self.STOP_TEXT))
         self.stop_btn.setToolTip(self._tr(self.STOP_TOOLTIP))
         self.resource_bar.retranslate_ui()
         self._update_loading_text()
         self._loading_screen.set_caption(self._tr("Загрузка…"))
+        self._retry_btn.setText(self._tr("Повторить загрузку"))
 
-    def load(self, port):
+    def load(self, port, *, allow_downloads=False):
+        self._port = port
         self._pending_port = port
+        self._allow_downloads = allow_downloads or self.DOWNLOADS_ENABLED
         self._loading = True
         self._page_ready = False
         self._load_failed = False
+        self._retry_btn.hide()
         self._update_loading_text()
         self._show_loading_screen()
         self.address_label.setText(f"http://127.0.0.1:{port}/")
@@ -193,13 +204,28 @@ class BrowserPage(QWidget):
         self.view.setPage(self._page)
         if previous_page is not None:
             previous_page.deleteLater()
-        url = f"http://127.0.0.1:{port}/"
-        self.address_label.setText(url)
-        self.view.load(QUrl(url))
+        self.view.load(QUrl(f"http://127.0.0.1:{port}/"))
 
     def _on_profile_created(self, profile):
-        """Хук для потомков: настроить свежесозданный профиль (например,
-        подписаться на downloadRequested). Для ComfyUI -- ничего."""
+        profile.downloadRequested.connect(self._on_download_requested)
+
+    def _on_download_requested(self, download):
+        if not self._allow_downloads:
+            download.cancel()
+            return
+        downloads = QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)
+        filename = download.suggestedFileName() or download.downloadFileName()
+        suggested = os.path.join(downloads, filename)
+        path, _filter = QFileDialog.getSaveFileName(
+            self, self._tr("Сохранить файл"), suggested
+        )
+        if not path:
+            download.cancel()
+            return
+        download.setDownloadDirectory(os.path.dirname(path))
+        download.setDownloadFileName(os.path.basename(path))
+        download.accept()
+        log.info("Скачивание из встроенного браузера: %s", path)
 
     def _on_load_finished(self, ok):
         self._loading = False
@@ -207,17 +233,24 @@ class BrowserPage(QWidget):
         self._load_failed = not ok
         self._update_loading_text()
         self._browser_stack.setCurrentWidget(self.view if ok else self._loading_label)
+        self._retry_btn.setVisible(not ok and self._port is not None)
+        self.load_finished.emit(ok)
 
     def _on_page_load_finished(self, page, ok):
         if page is self._page:
             self._on_load_finished(ok)
 
     def _update_loading_text(self):
-        text = (
-            "Не удалось загрузить интерфейс. Остановите сервер и запустите его снова."
-            if self._load_failed else "Загрузка интерфейса..."
-        )
+        text = self.LOAD_ERROR_TEXT if self._load_failed else "Загрузка интерфейса..."
         self._loading_label.setText(self._tr(text))
+
+    def _renderer_stopped(self, _status, _exit_code):
+        if self._port is not None:
+            self._on_load_finished(False)
+
+    def _retry(self):
+        if self._port is not None:
+            self.load(self._port, allow_downloads=self._allow_downloads)
 
     def _show_loading_screen(self):
         screen = self._loading_screen if self._modern_interface else self._loading_label
@@ -282,17 +315,16 @@ class BrowserPage(QWidget):
         # чтобы не тянуть загрузку "мёртвого" сервера.
         self._page_ready = False
         self._loading = False
+        self._load_failed = False
+        self._port = None
         self._pending_port = None
+        self._allow_downloads = False
+        self._retry_btn.hide()
+        self._update_loading_text()
         self._browser_stack.setCurrentWidget(self._loading_label)
         if self._profile is not None and self._profile_ready:
             self.view.setPage(QWebEnginePage(self._profile, self.view))
         if self._page is not None:
             self._page.deleteLater()
             self._page = None
-
-
-# --------------------------------------------------------------------------
-# Трей
-# --------------------------------------------------------------------------
-
 

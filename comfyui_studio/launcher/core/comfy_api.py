@@ -70,10 +70,12 @@ def fetch_queue_status(port, timeout=1.5):
     (бегущих и ожидающих), см. count_steps_in_prompt() -- нужно для
     оценки оставшегося времени всей очереди."""
     data = _fetch_json(f"http://127.0.0.1:{port}/queue", timeout)
-    if data is None:
+    if not isinstance(data, dict):
         return None
-    running_items = data.get("queue_running", [])
-    pending_items = data.get("queue_pending", [])
+    running_items = data.get("queue_running")
+    pending_items = data.get("queue_pending")
+    if not isinstance(running_items, list) or not isinstance(pending_items, list):
+        return None
     running_ids = {item[1] for item in running_items if len(item) > 1}
     step_totals = {}
     for item in running_items + pending_items:

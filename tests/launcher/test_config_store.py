@@ -272,6 +272,71 @@ def test_remote_controller_with_store_does_not_read_disk(monkeypatch):
     }]
 
 
+def test_first_run_selects_a_portable_folder_and_persists_the_script(qtbot, disk, monkeypatch, tmp_path):
+    from comfyui_studio.launcher.ui import settings_page as sp_mod
+    from comfyui_studio.themes.theme_manager import ThemeManager
+
+    root = tmp_path / "ComfyUI_windows_portable"
+    (root / "python_embeded").mkdir(parents=True)
+    (root / "ComfyUI").mkdir()
+    (root / "advanced").mkdir()
+    (root / "python_embeded" / "python.exe").touch()
+    (root / "ComfyUI" / "main.py").touch()
+    (root / "advanced" / "run_nvidia_gpu.bat").mkdir()
+    monkeypatch.setattr(sp_mod, "active_port", lambda _: None)
+    choices = iter(("", str(root), str(root)))
+    monkeypatch.setattr(sp_mod.QFileDialog, "getExistingDirectory", lambda *_: next(choices))
+    store = ConfigStore()
+    page = sp_mod.SettingsPage(store, ThemeManager())
+    qtbot.addWidget(page)
+    launched = []
+    page.launch_requested.connect(launched.append)
+
+    assert not page.choose_comfy_root_btn.isHidden()
+    assert page.launch_btn.isHidden()
+    page.choose_comfy_root_btn.click()
+    assert not disk.exists()
+    page.choose_comfy_root_btn.click()
+    assert "run_*.bat" in page.status_label.text()
+    assert not disk.exists()
+
+    (root / "run_cpu.bat").touch()
+    (root / "advanced" / "run_nvidia_gpu.bat").rmdir()
+    script = root / "advanced" / "run_nvidia_gpu.bat"
+    script.touch()
+    page.choose_comfy_root_btn.click()
+    assert page.choose_comfy_root_btn.isHidden()
+    assert not page.launch_btn.isHidden()
+    assert page.status_label.text() == ""
+    saved = ConfigStore().cfg
+    assert saved["root_path"] == str(root)
+    assert saved["script"] == str(script.relative_to(root))
+    page.launch_btn.click()
+    assert launched == [saved]
+
+
+def test_missing_comfy_folder_only_affects_comfy_tools(qtbot, disk):
+    from comfyui_studio.launcher.ui import settings_page as sp_mod
+    from comfyui_studio.themes.theme_manager import ThemeManager
+
+    page = sp_mod.SettingsPage(ConfigStore(), ThemeManager())
+    qtbot.addWidget(page)
+    launched = []
+    page.rvc_launch_requested.connect(launched.append)
+    page.lm_studio_app_launch_requested.connect(lambda: launched.append("lm_studio_app"))
+    page.lm_studio_launch_requested.connect(lambda: launched.append("lm_studio"))
+
+    for mode in ("comfyui", "imagine", "imagine_pony", "ieditor"):
+        page.mode_combo.setCurrentIndex(page.mode_combo.findData(mode))
+        assert not page.choose_comfy_root_btn.isHidden()
+    for mode in ("rvc", "rvc_gradio", "lm_studio_app", "lm_studio"):
+        page.mode_combo.setCurrentIndex(page.mode_combo.findData(mode))
+        assert page.choose_comfy_root_btn.isHidden()
+        assert not page.launch_btn.isHidden()
+        page.launch_btn.click()
+    assert launched == ["rvc", "rvc_gradio", "lm_studio_app", "lm_studio"]
+
+
 def test_launch_flushes_pending_edit_and_launches_with_it(qapp, disk, monkeypatch, tmp_path):
     """«Запустить» сразу после ввода порта: cfg для запуска уже содержит
     правку (раньше брался снимок диалога без отложенных изменений)."""

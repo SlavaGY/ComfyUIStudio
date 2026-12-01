@@ -19,7 +19,7 @@ from .widgets.launch_watcher import ImagineLaunchWatcher, LaunchWatcher
 
 class LaunchController(QObject):
     comfy_ready = Signal()
-    imagine_ready = Signal(int)
+    web_app_ready = Signal(str, int)
 
     def __init__(
         self,
@@ -89,7 +89,7 @@ class LaunchController(QObject):
         self.imagine_process = None
         running_app = self._app_processes.get(mode)
         if running_app is not None and running_app.is_running() and backend_port is not None:
-            self.imagine_ready.emit(running_app.port)
+            self.web_app_ready.emit(mode, running_app.port)
             return
         if mode in (IMAGINE, IMAGINE_PONY, IEDITOR) and backend_port is not None:
             existing_port = active_port(mode)
@@ -148,12 +148,12 @@ class LaunchController(QObject):
         )
         self.launch_watcher.start(cfg["port"], self.comfy_process)
 
-    def open_running_app(self, port, comfy_port, cfg):
+    def open_running_app(self, mode, port, comfy_port, cfg):
         if (comfy_port is not None and comfy_port != self._attached_port
                 and (self.comfy_process is None or not self.comfy_process.is_running())):
             self._attached_port = comfy_port
             self.cfg = dict(cfg, port=comfy_port)
-        self.imagine_ready.emit(port)
+        self.web_app_ready.emit(mode, port)
 
     def _use_existing_comfy(self, port):
         if self._comfy_ready and self.is_comfy_running():
@@ -258,7 +258,7 @@ class LaunchController(QObject):
             mode = IMAGINE
         default_port = {IEDITOR: 7865, IMAGINE_PONY: 7862}.get(mode, 7860)
         port = self._pending_app_port or cfg.get(mode, {}).get("port", default_port)
-        self.imagine_ready.emit(port)
+        self.web_app_ready.emit(mode, port)
 
     # -- сбои --------------------------------------------------------------
 
@@ -323,7 +323,6 @@ class LaunchController(QObject):
     def stop_processes(self, include_shared=False):
         """Только процессы, без обращений к виду (используется и при
         выходе из приложения)."""
-        backend_port = active_port(COMFYUI) if include_shared else None
         complete = True
         processes = list(self._app_processes.values())
         if self.imagine_process is not None and self.imagine_process not in processes:
@@ -331,7 +330,7 @@ class LaunchController(QObject):
         for process in processes:
             process.stop()
             complete = not process.is_running() and complete
-        if backend_port is not None:
+        if include_shared:
             for mode in (IMAGINE, IMAGINE_PONY, IEDITOR):
                 complete = stop_workload(mode, terminate_process_tree) and complete
         self._app_processes = {
@@ -342,7 +341,7 @@ class LaunchController(QObject):
         if self.comfy_process:
             self.comfy_process.stop()
             complete = not self.comfy_process.is_running() and complete
-        if backend_port is not None:
+        if include_shared:
             complete = stop_workload(COMFYUI, terminate_process_tree) and complete
         if self._attached_port is not None and active_port(COMFYUI) != self._attached_port:
             self._attached_port = None

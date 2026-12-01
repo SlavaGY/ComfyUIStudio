@@ -131,6 +131,15 @@ def test_fetch_queue_status_none_on_failure(monkeypatch):
     assert fetch_queue_status(8188) is None
 
 
+def test_fetch_queue_status_does_not_report_invalid_responses_as_empty(monkeypatch):
+    for payload in ({}, [], {"queue_running": [], "queue_pending": None}):
+        monkeypatch.setattr(
+            "comfyui_studio.launcher.core.comfy_api.urllib.request.urlopen",
+            _urlopen_returning(payload),
+        )
+        assert fetch_queue_status(8188) is None
+
+
 def test_fetch_history_ids(monkeypatch):
     monkeypatch.setattr(
         "comfyui_studio.launcher.core.comfy_api.urllib.request.urlopen",

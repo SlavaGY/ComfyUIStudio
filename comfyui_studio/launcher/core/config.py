@@ -67,13 +67,13 @@ def find_run_scripts(root_path):
         return scripts
     for entry in sorted(os.listdir(root_path)):
         low = entry.lower()
-        if low.startswith("run_") and low.endswith(".bat"):
+        if low.startswith("run_") and low.endswith(".bat") and os.path.isfile(os.path.join(root_path, entry)):
             scripts.append(entry)
     adv = os.path.join(root_path, "advanced")
     if os.path.isdir(adv):
         for entry in sorted(os.listdir(adv)):
             low = entry.lower()
-            if low.startswith("run_") and low.endswith(".bat"):
+            if low.startswith("run_") and low.endswith(".bat") and os.path.isfile(os.path.join(adv, entry)):
                 scripts.append(os.path.join("advanced", entry))
     return scripts
 

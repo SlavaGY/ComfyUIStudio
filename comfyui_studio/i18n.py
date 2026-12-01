@@ -64,8 +64,8 @@ TRANSLATIONS = {
         "Встраивание LM Studio поддерживается только в Windows.": "Embedding LM Studio is supported only on Windows.",
         "Загрузка интерфейса...": "Loading interface...",
         "Загрузка…": "Loading…",
-        "Не удалось загрузить интерфейс. Остановите сервер и запустите его снова.": (
-            "Could not load the interface. Stop the server and start it again."
+        "Не удалось загрузить интерфейс. Повторите загрузку страницы.": (
+            "Could not load the interface. Reload the page."
         ),
         "Журнал процессов": "Process log",
         "Запущенные подприложения": "Running apps",
@@ -172,14 +172,24 @@ TRANSLATIONS = {
         "ComfyUI уже запущен": "ComfyUI is already running",
         "Остановить": "Stop",
         "\u2190 Настройки": "\u2190 Settings",
-        "Вернуться к настройкам, не останавливая ComfyUI": (
-            "Back to settings without stopping ComfyUI"
+        "← В лаунчер": "← Back to launcher",
+        "Вернуться в лаунчер. ComfyUI продолжит работу.": (
+            "Back to the launcher. ComfyUI will keep running."
         ),
         "\u23F9 Остановить": "\u23F9 Stop",
         "Остановить процесс ComfyUI": "Stop the ComfyUI process",
         "Показать окно": "Show window",
         "Остановить ComfyUI": "Stop ComfyUI",
+        "Остановить общий сервер ComfyUI и зависимые приложения?": (
+            "Stop the shared ComfyUI server and its apps?"
+        ),
+        "Не удалось получить состояние очереди ComfyUI.": "Could not get the ComfyUI queue status.",
+        "Выполняемые задания — {}. Ожидающие задания — {}. "
+        "Остановка прервёт выполнение и очистит очередь.": (
+            "Running jobs — {}. Pending jobs — {}. Stopping ComfyUI will interrupt active jobs and clear the queue."
+        ),
         "Выход": "Quit",
+        "Выбрать папку ComfyUI Portable": "Select ComfyUI Portable folder",
         "Выберите папку ComfyUI_windows_portable": "Select the ComfyUI_windows_portable folder",
         "Найдено: {}": "Found: {}",
         "Готово — откроется в этом же приложении.": "Ready — opens in this same app.",

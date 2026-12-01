@@ -46,6 +46,8 @@ class Page(QObject):
 
 
 class View(QWidget):
+    renderProcessTerminated = Signal(object, int)
+
     def __init__(self):
         super().__init__()
         self.requests = []
@@ -108,14 +110,21 @@ def test_failure_shows_error_and_next_success_restores_browser(rvc):
     assert not rvc._page_ready
     assert rvc._browser_stack.currentWidget() is rvc._loading_label
     assert "Не удалось" in rvc._loading_label.text()
+    assert not rvc._retry_btn.isHidden()
     old_page = rvc._page
-    rvc.load(7863)
+    rvc._retry_btn.click()
+    assert rvc.view.requests == ["http://127.0.0.1:7863/"] * 2
+    assert rvc._retry_btn.isHidden()
     old_page.loadFinished.emit(True)
     assert not rvc._page_ready
     assert rvc._browser_stack.currentWidget() is rvc._loading_label
+    rvc._page.loadFinished.emit(False)
+    assert not rvc._retry_btn.isHidden()
+    rvc._retry_btn.click()
     rvc._page.loadFinished.emit(True)
     assert rvc._page_ready
     assert rvc._browser_stack.currentWidget() is rvc.view
+    assert rvc._retry_btn.isHidden()
 
 
 def test_unloaded_page_cannot_mark_a_future_page_ready(rvc):

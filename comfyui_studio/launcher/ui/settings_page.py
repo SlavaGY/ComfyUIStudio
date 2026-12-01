@@ -17,6 +17,7 @@ import gc
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QComboBox,
+    QFileDialog,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -48,6 +49,7 @@ from ..core.launch_mode import (
     LM_STUDIO,
     LM_STUDIO_APP,
     MODES,
+    is_comfy_family,
     is_lm_studio_mode,
     is_rvc_mode,
     mode_label,
@@ -131,6 +133,7 @@ class SettingsPage(QWidget):
         self._child_windows: dict = {}
         self._comfy_busy = False
         self._comfy_launching = False
+        self._shared_comfy_port = None
         self._rvc_busy = False
         self._lm_studio_busy = False
 
@@ -153,7 +156,7 @@ class SettingsPage(QWidget):
         self.running_label.setStyleSheet("color: #6fbf73; font-weight: bold;")
         running_row.addWidget(self.running_label)
         running_row.addStretch(1)
-        self.stop_running_btn = QPushButton(self._tr("Остановить"))
+        self.stop_running_btn = QPushButton(self._tr("Остановить ComfyUI"))
         self.stop_running_btn.clicked.connect(self.stop_requested.emit)
         running_row.addWidget(self.stop_running_btn)
         root.addWidget(self.running_bar)
@@ -329,6 +332,10 @@ class SettingsPage(QWidget):
         self.launch_btn.setDefault(True)
         self.launch_btn.clicked.connect(self._on_launch)
         btn_row.addWidget(self.launch_btn)
+        self.choose_comfy_root_btn = QPushButton(self._tr("Выбрать папку ComfyUI Portable"))
+        self.choose_comfy_root_btn.setObjectName("studioLaunch")
+        self.choose_comfy_root_btn.clicked.connect(self._choose_comfy_root)
+        btn_row.addWidget(self.choose_comfy_root_btn)
         root.addLayout(btn_row)
 
         self.dashboard = StudioDashboard(loc)
@@ -382,6 +389,7 @@ class SettingsPage(QWidget):
             self._arrange_tools(mode)
             self._views.setCurrentWidget(self._legacy if mode == LEGACY else self.dashboard)
         self._configure_dashboard_motion()
+        self._refresh_launch_btn()
 
     def _arrange_tools(self, mode):
         columns = 2 if mode == GLASS_CITY else 1
@@ -428,6 +436,8 @@ class SettingsPage(QWidget):
         self._web_app_to_open = None
         self.web_apps_open_btn.setEnabled(True)
         comfy_port, apps = result if error is None else (None, {})
+        self._shared_comfy_port = comfy_port
+        self._refresh_launch_btn()
         # The local LM Studio bar already offers Open for an attached chat.
         available = tuple(mode for mode in apps if mode != LM_STUDIO_APP or not self._lm_studio_busy)
         before = tuple(self.web_apps_combo.itemData(i) for i in range(self.web_apps_combo.count()))
@@ -469,7 +479,29 @@ class SettingsPage(QWidget):
         busy = self._comfy_launching or self._rvc_busy or (
             is_lm_studio_mode(mode) and self._lm_studio_busy
         )
+        needs_folder = (
+            is_comfy_family(mode)
+            and not (self.config.get("root_path") or "").strip()
+            and not self._comfy_busy
+            and self._shared_comfy_port is None
+        )
+        self.choose_comfy_root_btn.setVisible(needs_folder)
+        self.choose_comfy_root_btn.setEnabled(not busy)
+        self.launch_btn.setVisible(not needs_folder)
         self.launch_btn.setEnabled(not busy)
+
+    def _choose_comfy_root(self):
+        root_path = QFileDialog.getExistingDirectory(self, self.choose_comfy_root_btn.text())
+        if not root_path:
+            return
+        ok, message = validate_portable_root(root_path)
+        if not ok:
+            self.set_status(self._tr(message))
+            log.warning("Проверка папки не пройдена: %s", message)
+            return
+        self.settings_dialog.comfyui_page.set_root_path(root_path)
+        self.settings_dialog.flush()
+        self.set_status("")
 
     def set_lm_studio_state(self, state, message=""):
         self._lm_studio_busy = state in ("starting", "running", "failed_active")
@@ -604,13 +636,14 @@ class SettingsPage(QWidget):
         LogPanel/AppSettingsDialog) после смены языка — сам по себе выбор
         языка не обновляет текст уже созданных виджетов."""
         self.running_label.setText(self._tr("ComfyUI уже запущен"))
-        self.stop_running_btn.setText(self._tr("Остановить"))
+        self.stop_running_btn.setText(self._tr("Остановить ComfyUI"))
         self.settings_btn.setText(self._tr("Настройки..."))
         self.settings_dialog.retranslate_ui()
         self.tools_box.setTitle(self._tr("Другие инструменты"))
         for btn in self.external_launch_btns.values():
             btn.setText(self._tr("Запустить"))
         self.launch_btn.setText(self._tr("Запустить"))
+        self.choose_comfy_root_btn.setText(self._tr("Выбрать папку ComfyUI Portable"))
         self.rvc_open_btn.setText(self._tr("Открыть"))
         self.rvc_stop_btn.setText(self._tr("Остановить"))
         self.lm_studio_open_btn.setText(self._tr("Открыть"))

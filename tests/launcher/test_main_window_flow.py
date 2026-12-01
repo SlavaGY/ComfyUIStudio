@@ -19,6 +19,7 @@ QApplication. Модуль launcher_window импортируется ленив
 """
 
 import inspect
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -47,6 +48,11 @@ def _make_window(lw):
     win.config = MagicMock()
     win.config.cfg = {"port": 1111, "sync_comfy_theme": True}  # «живой» конфиг — НЕ для сессии
     win.launch_controller = MagicMock()
+    win._browser_mode = "comfyui"
+    win._quitting = False
+    win._stop_confirmation_pending = False
+    win._stop_queue_task = lw.BackgroundTask(spawn=lambda call: call())
+    win.settings_page._tr.side_effect = lambda message: message
     win.launch_controller.is_comfy_running.return_value = False
     # снимок конфига текущей сессии ComfyUI (R7: окно читает его отсюда)
     win.launch_controller.cfg = {"port": 8188, "interface": "comfyui", "sync_comfy_theme": False}
@@ -70,7 +76,7 @@ def test_on_launch_delegates_to_controller(win):
 def test_open_existing_web_app_dispatches_to_the_appropriate_browser_controller(win):
     win.lm_studio_app = MagicMock()
     win._open_running_web_app("ieditor", 7905, 8188)
-    win.launch_controller.open_running_app.assert_called_once_with(7905, 8188, win.config.cfg)
+    win.launch_controller.open_running_app.assert_called_once_with("ieditor", 7905, 8188, win.config.cfg)
 
     win._open_running_web_app("lm_studio_app", 7904, None)
     win.lm_studio_app.open_running.assert_called_once_with(7904)
@@ -85,14 +91,49 @@ def test_get_running_port_comes_from_controller(win):
     assert win._get_running_port() is None
 
 
-def test_stop_and_show_settings_unloads_stops_then_switches_page(win):
+@pytest.mark.parametrize(("queue", "confirmed", "expected"), [
+    (SimpleNamespace(running=2, pending=5), False, "Выполняемые задания — 2. Ожидающие задания — 5."),
+    (SimpleNamespace(running=0, pending=4), True, "Выполняемые задания — 0. Ожидающие задания — 4."),
+    (None, False, "Не удалось получить состояние очереди"),
+    (SimpleNamespace(running=0, pending=0), True, "Остановить общий сервер ComfyUI и зависимые приложения?"),
+])
+def test_stop_confirms_shared_queue_before_changing_anything(win, lw, monkeypatch, queue, confirmed, expected):
     calls = []
+    client = MagicMock()
+    client.return_value.get_queue.return_value = queue
+    monkeypatch.setattr(lw, "ComfyAPIClient", client)
+    win.launch_controller.running_port.return_value = 9077
+    dialog = MagicMock()
+    message_box = MagicMock(return_value=dialog)
+    stop, cancel = object(), object()
+    dialog.addButton.side_effect = [stop, cancel]
+    dialog.clickedButton.return_value = stop if confirmed else cancel
+    dialog.exec.side_effect = lambda: calls.append("confirm")
+    monkeypatch.setattr(lw, "QMessageBox", message_box)
     win.browser_page.unload.side_effect = lambda: calls.append("unload")
     win.launch_controller.stop.side_effect = lambda: calls.append("stop")
     win.stack.setCurrentWidget.side_effect = lambda w: calls.append("show")
+
     win._stop_and_show_settings()
-    assert calls == ["unload", "stop", "show"]
-    win.stack.setCurrentWidget.assert_called_with(win.settings_page)
+
+    client.return_value.get_queue.assert_called_once_with(port=9077)
+    assert expected in message_box.call_args.args[2]
+    dialog.setDefaultButton.assert_called_once_with(cancel)
+    dialog.setEscapeButton.assert_called_once_with(cancel)
+    assert calls == (["confirm", "unload", "stop", "show"] if confirmed else ["confirm"])
+    assert not win._stop_confirmation_pending
+
+
+def test_stop_uses_shared_port_if_the_desktop_has_not_attached(win, lw, monkeypatch):
+    win.launch_controller.running_port.return_value = None
+    win._confirm_stop_and_show_settings = MagicMock()
+    client = MagicMock()
+    monkeypatch.setattr(lw, "ComfyAPIClient", client)
+    monkeypatch.setattr(lw, "active_port", lambda mode: 9077 if mode == "comfyui" else None)
+
+    win._stop_and_show_settings()
+
+    client.return_value.get_queue.assert_called_once_with(port=9077)
 
 
 def test_show_settings_keep_running_reports_actual_state(win):
@@ -100,6 +141,8 @@ def test_show_settings_keep_running_reports_actual_state(win):
     win._show_settings_keep_running()
     win.settings_page.set_server_running.assert_called_with(True, 8188)
     win.stack.setCurrentWidget.assert_called_with(win.settings_page)
+    win.browser_page.unload.assert_not_called()
+    win.launch_controller.stop.assert_not_called()
 
     win.launch_controller.is_comfy_running.return_value = False
     win._show_settings_keep_running()
@@ -114,18 +157,13 @@ def test_show_comfyui_browser_opens_embedded_browser(win):
     win.settings_page.hide_launch_progress.assert_called_once()
     win.browser_page.load.assert_called_once_with(8188)
     win.stack.setCurrentWidget.assert_called_once_with(win.browser_page)
-    win.browser_page._page.loadFinished.connect.assert_not_called()  # тема не синхронизируется
+    assert win._browser_mode == "comfyui"
 
 
-def test_show_comfyui_browser_resyncs_theme_after_page_load_when_enabled(win):
-    win.launch_controller.cfg["sync_comfy_theme"] = True
-    win._show_comfyui_browser()
-    win.browser_page._page.loadFinished.connect.assert_called_once_with(win._sync_comfy_theme_once)
-
-
-def test_show_imagine_browser_loads_given_port(win):
-    win._show_imagine_browser(7870)
-    win.browser_page.load.assert_called_once_with(7870)
+@pytest.mark.parametrize("mode", ["imagine", "imagine_pony", "ieditor"])
+def test_show_web_app_browser_enables_downloads_for_ieditor_only(win, mode):
+    win._show_web_app_browser(mode, 7870)
+    win.browser_page.load.assert_called_once_with(7870, allow_downloads=mode == "ieditor")
     win.stack.setCurrentWidget.assert_called_once_with(win.browser_page)
 
 
@@ -145,11 +183,11 @@ def test_app_theme_applied_only_with_sync_enabled_and_comfy_running(win):
     win.browser_page.apply_color_palette.assert_called_once()
 
 
-def test_sync_comfy_theme_once_only_when_page_loaded_ok(win):
+def test_sync_comfy_theme_after_each_successful_load(win):
     win._on_app_theme_applied = MagicMock()
-    win._sync_comfy_theme_once(False)
+    win._sync_comfy_theme_after_load(False)
     win._on_app_theme_applied.assert_not_called()
-    win._sync_comfy_theme_once(True)
+    win._sync_comfy_theme_after_load(True)
     win._on_app_theme_applied.assert_called_once_with(win.theme_manager.current_theme())
 
 

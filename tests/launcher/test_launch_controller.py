@@ -4,7 +4,7 @@
 Цепочка запуска ComfyUI -> Imagine перенесена сюда из тестов MainWindow
 (R0, test_main_window_flow.py) с теми же ожиданиями: создание/старт
 процессов, откат при ошибке Imagine, отмена, остановка. Окно теперь
-получает «готово» сигналами comfy_ready / imagine_ready(port) — их
+получает «готово» сигналами comfy_ready / web_app_ready(mode, port) — их
 проверяют отдельные тесты ниже. Добавлено: проводка watcher'ов к
 контроллеру (сигналы Qt по-настоящему) и инварианты, которые раньше
 держались на соглашении (stop_processes не трогает вид).
@@ -98,7 +98,7 @@ def env(monkeypatch):
     e.ctl.cfg = e.cfg
     e.signals = []
     e.ctl.comfy_ready.connect(lambda: e.signals.append(("comfy_ready",)))
-    e.ctl.imagine_ready.connect(lambda p: e.signals.append(("imagine_ready", p)))
+    e.ctl.web_app_ready.connect(lambda mode, port: e.signals.append(("web_app_ready", mode, port)))
     return e
 
 
@@ -113,7 +113,7 @@ def test_ieditor_launch_and_ready_uses_configured_port_and_shared_lifecycle(env)
     assert process.kwargs == {"host": "127.0.0.1", "port": 7895, "comfy_host": "127.0.0.1", "comfy_port": 8188}
     env.iw.start.assert_called_once_with(7895, process, "IEditor")
     env.iw.ready.emit()
-    assert env.signals == [("imagine_ready", 7895)]
+    assert env.signals == [("web_app_ready", "ieditor", 7895)]
     env.ctl.stop_processes()
     assert process.stopped
 
@@ -231,15 +231,15 @@ def test_imagine_start_error_rolls_back_both_processes(env):
 def test_imagine_ready_hides_progress_then_signals_port(env):
     order = []
     env.view.hide_launch_progress.side_effect = lambda: order.append("hide")
-    env.ctl.imagine_ready.connect(lambda p: order.append(f"signal:{p}"))
+    env.ctl.web_app_ready.connect(lambda mode, port: order.append(f"signal:{mode}:{port}"))
     env.ctl.on_imagine_ready()
-    assert order == ["hide", "signal:7870"]
+    assert order == ["hide", "signal:imagine:7870"]
 
 
 def test_imagine_ready_defaults_to_7860_without_imagine_section(env):
     env.cfg.pop("imagine")
     env.ctl.on_imagine_ready()  # раньше здесь был KeyError
-    assert env.signals == [("imagine_ready", 7860)]
+    assert env.signals == [("web_app_ready", "imagine", 7860)]
 
 
 def test_imagine_failed_stops_both_and_shows_message(env):
@@ -311,6 +311,20 @@ def test_stop_without_any_process_is_safe(env):
     env.ctl.stop_processes()
 
 
+def test_confirmed_stop_includes_shared_apps_even_if_the_backend_exited(env, monkeypatch):
+    stopped = []
+    monkeypatch.setattr(lc, "active_port", lambda _: None)
+
+    def stop_workload(mode, _stop):
+        stopped.append(mode)
+        return True
+
+    monkeypatch.setattr(lc, "stop_workload", stop_workload)
+    env.ctl.stop()
+
+    assert stopped == ["imagine", "imagine_pony", "ieditor", "comfyui"]
+
+
 # -- состояние ---------------------------------------------------------------------
 
 
@@ -347,7 +361,7 @@ def test_comfy_watcher_failed_is_reported(env):
 
 def test_imagine_watcher_ready_leads_to_imagine_ready_signal(env):
     env.iw.ready.emit()
-    assert env.signals == [("imagine_ready", 7870)]
+    assert env.signals == [("web_app_ready", "imagine", 7870)]
 
 
 def test_imagine_watcher_failed_rolls_back(env):
@@ -413,7 +427,7 @@ def test_pony_defaults_port_7862(env):
 def test_pony_ready_signals_pony_port_not_imagine_port(env):
     env.cfg.update(interface="imagine_pony", imagine_pony={"port": 7890})
     env.ctl.on_imagine_ready()
-    assert env.signals == [("imagine_ready", 7890)]
+    assert env.signals == [("web_app_ready", "imagine_pony", 7890)]
 
 
 def test_pony_start_error_rolls_back_both_processes(env):
@@ -449,7 +463,11 @@ def test_additional_apps_reuse_the_backend_and_can_be_reopened(env):
     env.iw.ready.emit()
     env.ctl.launch(dict(env.cfg, interface="imagine"))
 
-    assert env.signals == [("imagine_ready", 7870), ("imagine_ready", 7862), ("imagine_ready", 7870)]
+    assert env.signals == [
+        ("web_app_ready", "imagine", 7870),
+        ("web_app_ready", "imagine_pony", 7862),
+        ("web_app_ready", "imagine", 7870),
+    ]
     assert len(env.comfy.instances) == len(env.imagine.instances) == 1
     assert first.is_running() and second.is_running()
     env.ctl.stop()
