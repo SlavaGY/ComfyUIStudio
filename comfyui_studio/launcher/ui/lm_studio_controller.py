@@ -70,15 +70,29 @@ class LmStudioController(QObject):
             self.fail(self._tr("Не удалось дождаться окна LM Studio."))
 
     def stop(self):
+        self.prepare_stop()
+        return self.finish_stop(self.stop_process())
+
+    def is_active(self):
+        return self._process is not None
+
+    def prepare_stop(self):
         self._timer.stop()
         self.releasing.emit()  # Release the foreign QWindow before its native HWND dies.
+
+    def stop_process(self):
         if self._process is not None:
             try:
                 self._process.stop()
             except (ProcessStartError, OSError, psutil.Error) as error:
                 log.error("Failed to stop LM Studio: %s", error)
-                self._set_state("failed_active", self._tr("Не удалось остановить LM Studio."))
                 return False
+        return True
+
+    def finish_stop(self, complete):
+        if not complete:
+            self._set_state("failed_active", self._tr("Не удалось остановить LM Studio."))
+            return False
         self._process = None
         self._set_state("stopped")
         return True

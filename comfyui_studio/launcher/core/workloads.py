@@ -15,6 +15,7 @@ from .constants import APP_DIR
 from .launch_mode import COMFYUI, LM_STUDIO, LM_STUDIO_APP, is_comfy_family, mode_label
 
 _lock = RLock()
+WorkloadIdentity = tuple[int, float, int | None]
 
 
 class WorkloadConflict(ProcessStartError):
@@ -78,6 +79,24 @@ def active_port(mode):
     return active_ports().get(mode)
 
 
+def owned_workloads(
+    owner_pid: int | None, previous: dict[str, WorkloadIdentity] | None = None,
+) -> dict[str, WorkloadIdentity]:
+    """Find registered Remote children, including survivors of an earlier stop attempt."""
+    descendants = set()
+    if owner_pid is not None:
+        try:
+            descendants = {child.pid for child in psutil.Process(owner_pid).children(recursive=True)}
+        except psutil.NoSuchProcess:
+            pass
+    previous = previous or {}
+    with _registry() as live:
+        return {
+            mode: (entry[0], entry[1], entry[2]) for mode, entry in live.items()
+            if entry[0] in descendants or previous.get(mode) == tuple(entry)
+        }
+
+
 def _check(live, mode):
     for other, (_, _, port) in live.items():
         if other == mode:
@@ -100,24 +119,27 @@ def start_workload(mode, port, start):
         return process
 
 
-def stop_workload(mode, stop):
+def stop_workload(mode, stop, *, expected=None):
     """Stop the registered child using its validated process identity."""
     with _registry() as live:
         entry = live.get(mode)
-        if entry is None:
-            return True
-        try:
-            process = psutil.Process(entry[0])
-            if process.create_time() != entry[1]:
-                return True
-        except psutil.NoSuchProcess:
-            return True
-        except psutil.AccessDenied:
-            return False
-        if not stop(process, mode_label(mode)):
-            return False
-        live.pop(mode)
+    if entry is None or (expected is not None and tuple(entry) != expected):
         return True
+    try:
+        process = psutil.Process(entry[0])
+        if process.create_time() != entry[1]:
+            return True
+    except psutil.NoSuchProcess:
+        return True
+    except psutil.AccessDenied:
+        return False
+    if not stop(process, mode_label(mode)):
+        return False
+    # Process waits must not hold the registry lock used by GUI monitors.
+    with _registry() as live:
+        if live.get(mode) == entry:
+            live.pop(mode)
+    return True
 
 
 def track_native_window(previous_pid, process):
