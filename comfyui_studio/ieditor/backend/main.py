@@ -1,9 +1,11 @@
 """IEditor API: uploads, one/two-reference editing, and persistent results."""
 
+import asyncio
 import hashlib
 import logging
 import time
 import uuid
+from contextlib import asynccontextmanager, suppress
 from io import BufferedIOBase
 from pathlib import PurePosixPath
 from tempfile import SpooledTemporaryFile
@@ -14,6 +16,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field, field_validator
+from starlette.concurrency import run_in_threadpool
 
 from comfyui_studio.imagine.backend.comfy_client import ComfyClient, ComfyUIError
 from comfyui_studio.imagine.backend.workflow import find_output_images
@@ -29,7 +32,27 @@ from comfyui_studio.web_common.image_stream import stream_image
 from . import config_store, source_store, workflow
 
 log = logging.getLogger(__name__)
-app = FastAPI(title="IEditor — ComfyUI Studio")
+HISTORY_RETRY_SECONDS = 3
+
+
+async def _retry_history_writes():
+    while True:
+        await asyncio.sleep(HISTORY_RETRY_SECONDS)
+        await run_in_threadpool(config_store.retry_pending_jobs)
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    task = asyncio.create_task(_retry_history_writes())
+    try:
+        yield
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
+app = FastAPI(title="IEditor — ComfyUI Studio", lifespan=_lifespan)
 app.add_middleware(CachePolicyMiddleware)
 register_ui_prefs(app)
 MAX_UPLOAD_BYTES = 32 * 1024 * 1024
@@ -57,6 +80,10 @@ class FormState(BaseModel):
         return images
 
 
+class DraftState(FormState):
+    revision: int = Field(default=0, ge=0, le=2**53 - 1)
+
+
 @app.get("/api/config")
 def config():
     defaults = workflow.defaults()
@@ -79,13 +106,21 @@ def config():
 
 @app.get("/api/state")
 def state():
-    return config_store.load_state()
+    try:
+        return config_store.load_state()
+    except OSError as exc:
+        raise HTTPException(503, "Draft is unavailable") from exc
 
 
 @app.put("/api/state")
-def save_state(body: FormState):
-    config_store.save_state(body.model_dump())
-    return {"ok": True}
+def save_state(body: DraftState):
+    try:
+        revision = config_store.save_state(body.model_dump(exclude={"revision"}), body.revision)
+    except config_store.DraftConflict as exc:
+        raise HTTPException(409, {"code": "draft_conflict", "draft": exc.draft}) from exc
+    except OSError as exc:
+        raise HTTPException(503, "Draft is unavailable") from exc
+    return {"ok": True, "revision": revision}
 
 
 @app.get("/api/comfyui/status")
@@ -162,6 +197,10 @@ def generate(body: FormState):
     except workflow.WorkflowValidationError as exc:
         raise HTTPException(400, str(exc)) from exc
     try:
+        config_store.check_history_writable()
+    except config_store.HistoryUnavailable as exc:
+        raise HTTPException(503, history_error(exc)) from exc
+    try:
         prompt_id = get_client(30.0).queue_prompt(graph)
     except ComfyUIError as exc:
         raise HTTPException(502, f"ComfyUI отклонил задание: {exc}") from exc
@@ -179,16 +218,38 @@ def generate(body: FormState):
             **{key: defaults[key] for key in ("model", "text_encoder", "vae")},
         },
     }
-    try:
-        config_store.remember_job(job)
-    except OSError:
-        log.exception("Queued IEditor job %s could not be saved to disk", prompt_id)
-    return job
+    return config_store.remember_job(job)
+
+
+def history_error(exc: config_store.HistoryUnavailable):
+    return {"code": "history_unavailable", "history": exc.history}
 
 
 @app.get("/api/jobs")
 def jobs():
-    return JSONResponse({"jobs": config_store.load_jobs()})
+    return JSONResponse(config_store.job_history())
+
+
+@app.get("/api/jobs/health")
+def jobs_health():
+    return config_store.job_history_health()
+
+
+@app.post("/api/jobs/recover")
+def recover_jobs():
+    try:
+        config_store.recover_history()
+    except config_store.HistoryUnavailable as exc:
+        raise HTTPException(409, history_error(exc)) from exc
+    return JSONResponse(config_store.job_history())
+
+
+@app.get("/api/jobs/{prompt_id}")
+def job_detail(prompt_id: uuid.UUID):
+    job = config_store.get_job(str(prompt_id))
+    if job is None:
+        raise HTTPException(404, {"code": "ieditor_job_not_found"})
+    return job
 
 
 @app.post("/api/jobs/{prompt_id}/restore")
@@ -249,8 +310,9 @@ def generation_status(prompt_id: uuid.UUID):
     saved = config_store.get_job(target)
     if not saved:
         return {"state": "unknown"}
+    persistence = {"persistence_pending": True} if saved.get("persistence_pending") else {}
     if saved.get("result"):
-        return saved["result"]
+        return {**saved["result"], **persistence}
     client = get_client()
     try:
         entry = client.get_history(str(prompt_id))
@@ -268,24 +330,26 @@ def generation_status(prompt_id: uuid.UUID):
                 if not images:
                     result["error"] = "ComfyUI завершил задание без изображения."
             result["completed_at"] = time.time()
-            config_store.save_result(target, result)
-            return result
+            return config_store.save_result(target, result)
         running, position = client.get_queue_position(str(prompt_id))
     except ComfyUIError as exc:
         raise HTTPException(502, str(exc)) from exc
     if running:
-        return {"state": "running"}
+        return {"state": "running", **persistence}
     if position is not None:
-        return {"state": "pending", "queue_position": position}
-    return {"state": "unknown"}
+        return {"state": "pending", "queue_position": position, **persistence}
+    return {"state": "unknown", **persistence}
 
 
 @app.post("/api/generate/{prompt_id}/interrupt")
 def interrupt(prompt_id: uuid.UUID):
     # Do not stop a generation submitted by another Studio app or browser.
     target = str(prompt_id)
-    if config_store.get_job(target) is None:
+    job = config_store.get_job(target)
+    if job is None:
         raise HTTPException(404, "Задание IEditor не найдено.")
+    if job.get("result"):
+        return {"ok": True, **generation_status(prompt_id)}
     client = get_client()
     try:
         running, position = client.get_queue_position(target)
@@ -295,8 +359,7 @@ def interrupt(prompt_id: uuid.UUID):
         elif position is not None:
             client._post("/queue", {"delete": [target]})
             result = {"state": "cancelled", "images": [], "completed_at": time.time()}
-            config_store.save_result(target, result)
-            return {"ok": True, **result}
+            return {"ok": True, **config_store.save_result(target, result)}
     except ComfyUIError as exc:
         raise HTTPException(502, str(exc)) from exc
     # It may have finished between the click and the queue check.

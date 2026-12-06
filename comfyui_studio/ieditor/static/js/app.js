@@ -5,17 +5,23 @@
   const slots = [null, null];
   const uploads = [null, null];
   const jobs = [];
-  let selected = null, online = null, submitting = false, restoring = false, saveTimer, toastTimer;
-  let missingModels = null, checkingModels = true;
-  let saveChain = Promise.resolve();
-  let historyView;
+  const formFields = {steps: "steps", megapixels: "megapixels", cfg: "cfg", seed: "seed"};
+  const formDefaults = {steps: 4, megapixels: 1, cfg: 1, seed: 0, sampler_name: "euler_ancestral", randomize_seed: true};
+  let selected = null, online = null, submitting = false, restoring = false, reusingResult = false, saveTimer, toastTimer;
+  let missingModels = null, checkingModels = false, modelSamplers = [formDefaults.sampler_name];
+  let draftRevision = null, draftLoading = false, draftReadFailed = false;
+  let draftDirty = false, draftWriteFailed = false, draftConflict = null, saveInFlight = null;
+  let historyView, historyHealth, historyLoading = false, historyLoadFailed = false;
 
   async function api(path, options = {}) {
     const response = await fetch(path, { signal: AbortSignal.timeout(60000), ...options });
     const data = await response.json();
     if (!response.ok) {
       const detail = data.detail;
-      throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail || data));
+      const error = new Error(typeof detail === "string" ? detail : JSON.stringify(detail || data));
+      error.detail = detail;
+      error.status = response.status;
+      throw error;
     }
     return data;
   }
@@ -42,25 +48,107 @@
     };
   }
   function saveForm() {
+    if (draftRevision === null) return;
+    draftDirty = true;
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => {
-      const data = formData();
-      saveChain = saveChain.catch(() => {}).then(() => api("api/state", { method: "PUT", ...jsonBody(data) }))
-        .catch(() => { toast(t("Не удалось сохранить состояние формы")); });
-    }, 400);
+    if (!draftConflict) saveTimer = setTimeout(() => { void flushDraft(); }, 400);
+  }
+  function flushDraft(keepalive = false) {
+    clearTimeout(saveTimer);
+    if (saveInFlight) {
+      return saveInFlight.then(() => !draftWriteFailed && !draftConflict && flushDraft(keepalive));
+    }
+    if (!draftDirty) return Promise.resolve(true);
+    if (draftConflict || !$("editForm").checkValidity()) return Promise.resolve(false);
+    draftDirty = false;
+    draftWriteFailed = false;
+    const data = {...formData(), revision: draftRevision};
+    saveInFlight = api("api/state", {method: "PUT", ...jsonBody(data), keepalive})
+      .then(({revision}) => { draftRevision = revision; })
+      .catch((error) => {
+        draftDirty = true;
+        if (error.status === 409 && error.detail?.code === "draft_conflict") draftConflict = error.detail.draft;
+        else draftWriteFailed = true;
+      })
+      .finally(() => { saveInFlight = null; renderDraftStatus(); });
+    return saveInFlight.then(() => !draftDirty);
+  }
+  function renderDraftStatus() {
+    const message = draftConflict ? "Черновик изменён в другой сессии. Выберите, какую версию оставить."
+      : draftReadFailed ? "Не удалось загрузить сохранённый черновик."
+      : draftWriteFailed ? "Не удалось сохранить состояние формы"
+      : draftRevision === null ? "Загрузка черновика…" : "";
+    $("draftNotice").hidden = !message;
+    $("draftNoticeText").textContent = message ? t(message) : "";
+    $("retryDraft").hidden = !draftReadFailed && !draftWriteFailed;
+    $("retryDraft").disabled = draftLoading;
+    $("keepDraft").hidden = $("useServerDraft").hidden = !draftConflict;
+    $("useServerDraft").disabled = restoring || reusingResult || uploads.some(Boolean);
+  }
+  function renderSamplers(value) {
+    const options = new Set(modelSamplers);
+    if (value) options.add(value);
+    $("sampler").replaceChildren(...Array.from(options, (name) => new Option(name, name)));
+    if (value) $("sampler").value = value;
+  }
+  function applyDraft(state) {
+    const data = {...formDefaults, ...state};
+    $("prompt").value = data.prompt || "";
+    for (const [id, key] of Object.entries(formFields)) $(id).value = String(data[key]);
+    const resolution = $("megapixels");
+    if (!resolution.value) {
+      resolution.add(new Option(`${data.megapixels} MP`, String(data.megapixels)));
+      resolution.value = String(data.megapixels);
+    }
+    renderSamplers(data.sampler_name);
+    $("randomSeed").checked = data.randomize_seed;
+    for (let index = 0; index < slots.length; index++) {
+      const image = data.images?.[index];
+      slots[index] = image ? {image, url: inputUrl(image)} : null;
+    }
+    draftRevision = state.revision;
+    renderSlot(0); renderSlot(1);
+  }
+  async function loadDraft() {
+    if (draftLoading) return;
+    draftLoading = true;
+    draftReadFailed = false;
+    renderDraftStatus();
+    try { applyDraft(await api("api/state")); }
+    catch (error) { draftReadFailed = true; }
+    finally { draftLoading = false; renderDraftStatus(); }
+  }
+  function resolveDraftConflict(keepLocal) {
+    if (!draftConflict) return;
+    const server = draftConflict;
+    draftConflict = null;
+    if (keepLocal) {
+      draftRevision = server.revision;
+      void flushDraft();
+    } else {
+      draftDirty = false;
+      applyDraft(server);
+    }
+    renderDraftStatus();
   }
   function updateButton() {
-    const busy = restoring || uploads.some(Boolean);
-    $("generate").disabled = !online || missingModels?.length !== 0 || checkingModels
+    const busy = restoring || reusingResult || uploads.some(Boolean);
+    const draftLocked = draftRevision === null;
+    $("draftFields").disabled = draftLocked;
+    $("generate").disabled = draftLocked || !online || missingModels?.length !== 0 || checkingModels
       || busy || submitting || !slots[0] || !$("prompt").value.trim();
     $("generate").textContent = busy ? t("Загрузка изображения…") : submitting ? t("Отправка…") : t("Обработать изображение");
     $("imageCount").textContent = `${slots.filter(Boolean).length} / 2`;
     $("seed").disabled = $("randomSeed").checked;
     for (let index = 0; index < 2; index++) {
-      $("file" + index).disabled = restoring;
-      $("remove" + index).disabled = restoring;
+      $("file" + index).disabled = draftLocked || restoring;
+      $("remove" + index).disabled = draftLocked || restoring;
+      $("drop" + index).tabIndex = draftLocked || restoring ? -1 : 0;
+      $("drop" + index).setAttribute("aria-disabled", String(draftLocked || restoring));
     }
-    $("restoreInputs").disabled = busy || !selected?.input_images?.length;
+    $("restoreInputs").disabled = draftLocked || busy || !selected?.input_images?.length;
+    $("reuseResult").disabled = draftLocked || busy;
+    $("useServerDraft").disabled = busy;
     $("restoreInputs").textContent = t(restoring ? "Восстановление исходников…" : "Перенести исходники и промпт в форму");
   }
   function inputUrl(ref) {
@@ -83,7 +171,7 @@
     updateButton();
   }
   async function upload(index, file) {
-    if (!file) return;
+    if (!file || draftRevision === null || restoring) return;
     if (file.size > 32 * 1024 * 1024) throw new Error(t("Изображение больше 32 МБ"));
     uploads[index]?.abort();
     const controller = new AbortController();
@@ -106,7 +194,7 @@
     }
   }
   async function uploadFiles(index, files) {
-    if (restoring) return;
+    if (draftRevision === null || restoring) return;
     if (!files.length) return;
     if (files.length > 2) { showError(t("Можно прикрепить не больше двух изображений")); return; }
     try {
@@ -131,6 +219,7 @@
         void uploadFiles(index, Array.from(event.dataTransfer.files));
       });
       $("remove" + index).addEventListener("click", () => {
+        if (draftRevision === null || restoring) return;
         slots[index] = null;
         if (index === 0 && slots[1]) { slots[0] = slots[1]; slots[1] = null; }
         renderSlot(0); renderSlot(1); saveForm();
@@ -155,6 +244,68 @@
       onSelect(job) { selected = job; renderResult(); renderHistory(); },
     });
     historyView.render(jobs, selected);
+  }
+  function isFinished(job) {
+    return ["done", "error", "cancelled"].includes(job.state);
+  }
+  function mergeHistory(savedJobs) {
+    const byId = new Map(jobs.map((job) => [job.prompt_id, job]));
+    for (const saved of savedJobs) {
+      const incoming = {state: "pending", ...saved, ...saved.result};
+      const local = byId.get(incoming.prompt_id);
+      if (!local) byId.set(incoming.prompt_id, incoming);
+      else if (isFinished(incoming) && !isFinished(local)) Object.assign(local, incoming, {connectionError: false});
+      else Object.assign(local, {...incoming, ...local});
+    }
+    jobs.length = 0;
+    for (const job of byId.values()) jobs.push(job);
+    jobs.sort((a, b) => b.created_at - a.created_at || a.prompt_id.localeCompare(b.prompt_id));
+    const requested = new URLSearchParams(window.location.search).get("prompt_id");
+    selected ??= byId.get(requested) || jobs[0] || null;
+    renderResult(); renderHistory();
+  }
+  function renderHistoryNotice() {
+    const messages = [];
+    if (historyLoadFailed || historyHealth?.status === "unreadable") messages.push(t("Не удалось прочитать или сохранить историю."));
+    if (historyHealth?.status === "corrupt") messages.push(t("Файл истории повреждён."));
+    if (historyHealth?.status === "missing") messages.push(t("Файл истории не найден."));
+    if (historyHealth?.stale && historyHealth.snapshot_at != null) {
+      messages.push(t("Показана последняя доступная копия от {date}.", {date: new Date(historyHealth.snapshot_at * 1000).toLocaleString()}));
+    }
+    if (historyHealth?.persistence_pending || jobs.some((job) => job.persistence_pending)) {
+      messages.push(t("Задание принято, но ещё не сохранено в истории. При закрытии IEditor запись может потеряться."));
+    }
+    $("historyNotice").hidden = !messages.length;
+    $("historyNoticeText").textContent = messages.join(" ");
+    $("retryHistory").hidden = !historyLoadFailed && (!historyHealth || historyHealth.status === "ok");
+    $("recoverHistory").hidden = !historyHealth?.backup_available || !["missing", "corrupt"].includes(historyHealth.status);
+    $("retryHistory").disabled = $("recoverHistory").disabled = historyLoading;
+  }
+  async function loadHistory(recover = false) {
+    if (historyLoading) return;
+    historyLoading = true;
+    renderHistoryNotice();
+    try {
+      const saved = await (recover ? api("api/jobs/recover", {method: "POST"}) : api("api/jobs"));
+      historyHealth = saved.history;
+      mergeHistory(saved.jobs);
+      historyLoadFailed = false;
+    } catch (error) {
+      historyHealth = error.detail?.history || historyHealth;
+      historyLoadFailed = true;
+    } finally { historyLoading = false; renderHistoryNotice(); }
+  }
+  async function refreshHistoryHealth() {
+    const diskWarning = historyHealth && (historyHealth.status !== "ok" || historyHealth.persistence_pending);
+    if (historyLoading || (!diskWarning && !jobs.some((job) => job.persistence_pending))) return;
+    try {
+      const health = await api("api/jobs/health");
+      const restored = historyHealth?.status !== "ok" && health.status === "ok";
+      historyHealth = health;
+      if (!health.persistence_pending) for (const job of jobs) delete job.persistence_pending;
+      renderHistoryNotice();
+      if (restored) void loadHistory();
+    } catch (error) { /* Keep the last known history warning until the connection returns. */ }
   }
   function renderGenerationInfo() {
     const job = selected;
@@ -213,7 +364,7 @@
   }
   async function restoreInputs() {
     const job = selected;
-    if (!job?.input_images?.length || restoring || uploads.some(Boolean)) return;
+    if (draftRevision === null || !job?.input_images?.length || restoring || uploads.some(Boolean)) return;
     restoring = true; updateButton();
     $("restoreError").hidden = true;
     try {
@@ -236,7 +387,6 @@
     $("resultImageButton").setAttribute("aria-label", t("Результат"));
     $("resultImage").alt = t("Результат");
     $("resultInfo").hidden = !job;
-    $("restoreInputs").disabled = restoring || uploads.some(Boolean) || !job?.input_images?.length;
     $("resultInfo").setAttribute("aria-label", t("Информация о генерации"));
     const done = job?.state === "done" && job.images?.length;
     const failed = job && ["error", "cancelled"].includes(job.state);
@@ -260,13 +410,14 @@
     }
     updateElapsed();
     if ($("infoDialog").open) renderGenerationInfo();
+    updateButton();
   }
   function updateElapsed() {
     if (selected) $("elapsed").textContent = t("Прошло {n} с", {n: Math.max(0, Math.floor((selected.completed_at || Date.now() / 1000) - selected.created_at))});
   }
   async function refreshJobs() {
     let failed = false, changed = false, completed = null;
-    await Promise.all(jobs.filter((job) => !["done", "error", "cancelled"].includes(job.state)).map(async (job) => {
+    await Promise.all(jobs.filter((job) => !isFinished(job) || job.persistence_pending).map(async (job) => {
       try {
         const result = await api(`api/generate/${job.prompt_id}/status`);
         if (job.connectionError) changed = true;
@@ -275,6 +426,7 @@
           job.unknownSince ??= Date.now();
           if (Date.now() - job.unknownSince > 20000) Object.assign(result, {state: "error", error: t("Задание больше не найдено в ComfyUI. Запустите обработку повторно.")});
         } else delete job.unknownSince;
+        if (job.persistence_pending && !result.persistence_pending) delete job.persistence_pending;
         if (Object.entries(result).some(([key, value]) => JSON.stringify(job[key]) !== JSON.stringify(value))) {
           if (job === selected && result.state === "done") completed = job;
           Object.assign(job, result); changed = true;
@@ -282,6 +434,7 @@
       } catch (error) { if (!job.connectionError) changed = true; job.connectionError = true; failed = true; }
     }));
     if (changed) { renderResult(completed === selected && completed !== null); renderHistory(); }
+    renderHistoryNotice();
     return !failed;
   }
   function renderComfyStatus() {
@@ -302,12 +455,8 @@
     missingModels = config.alive && Array.isArray(config.missing) ? config.missing : null;
     $("modelName").textContent = config.defaults.model;
     $("encoderName").textContent = config.defaults.text_encoder;
-    const sampler = $("sampler");
-    const selectedSampler = sampler.value;
-    const options = new Set(config.samplers);
-    if (selectedSampler) options.add(selectedSampler);
-    sampler.replaceChildren(...Array.from(options, (name) => new Option(name, name)));
-    if (selectedSampler) sampler.value = selectedSampler;
+    modelSamplers = config.samplers;
+    renderSamplers($("sampler").value || formDefaults.sampler_name);
   }
   async function refreshModels() {
     if (checkingModels) return;
@@ -338,6 +487,7 @@
     renderModelWarning();
     updateButton();
     if (online && !wasOnline && missingModels === null) void refreshModels();
+    void refreshHistoryHealth();
     return online;
   }
   async function generate(event) {
@@ -349,15 +499,32 @@
       const job = await api("api/generate", {method: "POST", ...jsonBody(formData())});
       job.state = "pending"; jobs.unshift(job); selected = job;
       $("seed").value = String(job.seed); saveForm(); renderResult(); renderHistory();
+      renderHistoryNotice();
       void refreshJobs();
-    } catch (error) { showError(error.message); }
+    } catch (error) {
+      if (error.detail?.code === "history_unavailable") {
+        historyHealth = error.detail.history;
+        renderHistoryNotice();
+        showError(t("История недоступна. Задание не отправлено."));
+      } else showError(error.message);
+    }
     finally { submitting = false; updateButton(); }
   }
   async function init() {
     wireUploads();
     $("checkModels").addEventListener("click", refreshModels);
+    $("retryDraft").addEventListener("click", () => { void (draftRevision === null ? loadDraft() : flushDraft()); });
+    $("keepDraft").addEventListener("click", () => resolveDraftConflict(true));
+    $("useServerDraft").addEventListener("click", () => resolveDraftConflict(false));
+    $("retryHistory").addEventListener("click", () => { void loadHistory(); });
+    $("recoverHistory").addEventListener("click", () => {
+      if (window.confirm(t("Восстановить историю из проверенной резервной копии?"))) void loadHistory(true);
+    });
     $("editForm").addEventListener("submit", generate);
     $("editForm").addEventListener("input", () => { saveForm(); updateButton(); });
+    window.flushIEditorDraft = () => flushDraft(true);
+    document.addEventListener("visibilitychange", () => { if (document.hidden) void window.flushIEditorDraft(); });
+    window.addEventListener("pagehide", window.flushIEditorDraft);
     $("prompt").addEventListener("keydown", (event) => {
       if ((event.ctrlKey || event.metaKey) && event.key === "Enter") { event.preventDefault(); $("editForm").requestSubmit(); }
     });
@@ -390,37 +557,23 @@
     $("restoreInputs").addEventListener("click", () => { void restoreInputs(); });
     $("reuseResult").addEventListener("click", async () => {
       const result = selected?.images?.[0];
-      if (!result) return;
-      $("reuseResult").disabled = true;
+      if (!result || draftRevision === null || reusingResult) return;
+      reusingResult = true;
+      updateButton();
       try {
         const response = await fetch(result.url);
         if (!response.ok) throw new Error(t("Не удалось загрузить результат"));
         await upload(0, new File([await response.blob()], result.filename || "IEditor.png", {type: "image/png"}));
         toast(t("Результат добавлен как исходник"));
       } catch (error) { showError(error.message); }
-      finally { $("reuseResult").disabled = false; }
+      finally { reusingResult = false; updateButton(); }
     });
-    await I18N.init();
-    try {
-      const [config, state, savedJobs] = await Promise.all([
-        api("api/config").catch(() => null), api("api/state"), api("api/jobs"),
-      ]);
-      if (config) applyModelConfig(config);
-      const data = {...config?.defaults, ...state};
-      $("prompt").value = data.prompt || "";
-      for (const [id, key] of [["steps", "steps"], ["megapixels", "megapixels"], ["cfg", "cfg"], ["seed", "seed"], ["sampler", "sampler_name"]]) {
-        if (data[key] !== undefined) $(id).value = String(data[key]);
-      }
-      if (data.randomize_seed !== undefined) $("randomSeed").checked = data.randomize_seed;
-      (data.images || []).slice(0, 2).forEach((image, index) => { slots[index] = {image, url: inputUrl(image)}; });
-      for (const saved of savedJobs.jobs) jobs.push({...saved, state: "pending", ...saved.result});
-      const requestedJob = new URLSearchParams(window.location.search).get("prompt_id");
-      selected = jobs.find((job) => job.prompt_id === requestedJob) || jobs[0] || null;
-    } catch (error) { showError(error.message); }
-    checkingModels = false;
     renderSlot(0); renderSlot(1); renderResult(); renderHistory();
-    renderModelWarning();
-    await refreshStatus();
+    void loadDraft();
+    void refreshModels();
+    void loadHistory();
+    void refreshStatus();
+    await I18N.init();
     window.createBackgroundPoll(refreshStatus, 6000);
     window.createBackgroundPoll(refreshJobs, 2000, {immediate: true});
     let historyDay = new Date().toDateString();
@@ -432,7 +585,7 @@
   }
   document.addEventListener("imagine:languagechange", () => {
     renderSlot(0); renderSlot(1); renderResult(); renderHistory();
-    renderComfyStatus(); renderModelWarning();
+    renderComfyStatus(); renderModelWarning(); renderDraftStatus(); renderHistoryNotice();
   });
   document.addEventListener("DOMContentLoaded", () => { void init().catch((error) => showError(error.message)); });
 })();
