@@ -5,7 +5,8 @@
   const slots = [null, null];
   const uploads = [null, null];
   const jobs = [];
-  let selected = null, online = false, submitting = false, restoring = false, saveTimer, toastTimer;
+  let selected = null, online = null, submitting = false, restoring = false, saveTimer, toastTimer;
+  let missingModels = null, checkingModels = true;
   let saveChain = Promise.resolve();
   let historyView;
 
@@ -50,7 +51,8 @@
   }
   function updateButton() {
     const busy = restoring || uploads.some(Boolean);
-    $("generate").disabled = !online || busy || submitting || !slots[0] || !$("prompt").value.trim();
+    $("generate").disabled = !online || missingModels?.length !== 0 || checkingModels
+      || busy || submitting || !slots[0] || !$("prompt").value.trim();
     $("generate").textContent = busy ? t("Загрузка изображения…") : submitting ? t("Отправка…") : t("Обработать изображение");
     $("imageCount").textContent = `${slots.filter(Boolean).length} / 2`;
     $("seed").disabled = $("randomSeed").checked;
@@ -282,13 +284,60 @@
     if (changed) { renderResult(completed === selected && completed !== null); renderHistory(); }
     return !failed;
   }
+  function renderComfyStatus() {
+    $("statusDot").className = "status-dot " + (online ? "alive" : "dead");
+    $("statusText").textContent = online === null
+      ? t("Проверка ComfyUI…") : online ? t("ComfyUI на связи") : t("ComfyUI недоступен");
+  }
+  function renderModelWarning() {
+    $("modelWarning").hidden = missingModels?.length === 0;
+    const message = missingModels?.length
+      ? t("В ComfyUI не найдены файлы: {files}", {files: missingModels.join(", ")})
+      : missingModels === null ? t(checkingModels ? "Проверка моделей…" : "Не удалось проверить модели IEditor.") : "";
+    const warning = $("modelWarningText");
+    if (warning.textContent !== message) warning.textContent = message;
+    $("checkModels").disabled = checkingModels;
+  }
+  function applyModelConfig(config) {
+    missingModels = config.alive && Array.isArray(config.missing) ? config.missing : null;
+    $("modelName").textContent = config.defaults.model;
+    $("encoderName").textContent = config.defaults.text_encoder;
+    const sampler = $("sampler");
+    const selectedSampler = sampler.value;
+    const options = new Set(config.samplers);
+    if (selectedSampler) options.add(selectedSampler);
+    sampler.replaceChildren(...Array.from(options, (name) => new Option(name, name)));
+    if (selectedSampler) sampler.value = selectedSampler;
+  }
+  async function refreshModels() {
+    if (checkingModels) return;
+    checkingModels = true;
+    renderModelWarning();
+    updateButton();
+    try {
+      const config = await api("api/config");
+      applyModelConfig(config);
+      if (config.alive) {
+        online = true;
+        renderComfyStatus();
+      }
+    } catch (error) { missingModels = null; }
+    finally {
+      checkingModels = false;
+      renderModelWarning();
+      updateButton();
+    }
+  }
   async function refreshStatus() {
+    const wasOnline = online;
     try {
       const result = await api("api/comfyui/status"); online = result.alive;
     } catch (error) { online = false; }
-    $("statusDot").className = "status-dot " + (online ? "alive" : "dead");
-    $("statusText").textContent = online ? t("ComfyUI на связи") : t("ComfyUI недоступен");
+    if (!online) missingModels = null;
+    renderComfyStatus();
+    renderModelWarning();
     updateButton();
+    if (online && !wasOnline && missingModels === null) void refreshModels();
     return online;
   }
   async function generate(event) {
@@ -306,6 +355,7 @@
   }
   async function init() {
     wireUploads();
+    $("checkModels").addEventListener("click", refreshModels);
     $("editForm").addEventListener("submit", generate);
     $("editForm").addEventListener("input", () => { saveForm(); updateButton(); });
     $("prompt").addEventListener("keydown", (event) => {
@@ -352,24 +402,24 @@
     });
     await I18N.init();
     try {
-      const [config, state, savedJobs] = await Promise.all([api("api/config"), api("api/state"), api("api/jobs")]);
-      const data = {...config.defaults, ...state};
-      $("modelName").textContent = config.defaults.model;
-      $("encoderName").textContent = config.defaults.text_encoder;
-      $("sampler").replaceChildren(...config.samplers.map((name) => new Option(name, name)));
+      const [config, state, savedJobs] = await Promise.all([
+        api("api/config").catch(() => null), api("api/state"), api("api/jobs"),
+      ]);
+      if (config) applyModelConfig(config);
+      const data = {...config?.defaults, ...state};
       $("prompt").value = data.prompt || "";
-      for (const [id, key] of [["steps", "steps"], ["megapixels", "megapixels"], ["cfg", "cfg"], ["seed", "seed"], ["sampler", "sampler_name"]]) $(id).value = String(data[key]);
-      $("randomSeed").checked = data.randomize_seed;
+      for (const [id, key] of [["steps", "steps"], ["megapixels", "megapixels"], ["cfg", "cfg"], ["seed", "seed"], ["sampler", "sampler_name"]]) {
+        if (data[key] !== undefined) $(id).value = String(data[key]);
+      }
+      if (data.randomize_seed !== undefined) $("randomSeed").checked = data.randomize_seed;
       (data.images || []).slice(0, 2).forEach((image, index) => { slots[index] = {image, url: inputUrl(image)}; });
       for (const saved of savedJobs.jobs) jobs.push({...saved, state: "pending", ...saved.result});
       const requestedJob = new URLSearchParams(window.location.search).get("prompt_id");
       selected = jobs.find((job) => job.prompt_id === requestedJob) || jobs[0] || null;
-      if (config.missing.length) {
-        $("modelWarning").textContent = t("В ComfyUI не найдены файлы: {files}", {files: config.missing.join(", ")});
-        $("modelWarning").hidden = false;
-      }
     } catch (error) { showError(error.message); }
+    checkingModels = false;
     renderSlot(0); renderSlot(1); renderResult(); renderHistory();
+    renderModelWarning();
     await refreshStatus();
     window.createBackgroundPoll(refreshStatus, 6000);
     window.createBackgroundPoll(refreshJobs, 2000, {immediate: true});
@@ -381,7 +431,8 @@
     }, 1000);
   }
   document.addEventListener("imagine:languagechange", () => {
-    renderSlot(0); renderSlot(1); renderResult(); renderHistory(); void refreshStatus();
+    renderSlot(0); renderSlot(1); renderResult(); renderHistory();
+    renderComfyStatus(); renderModelWarning();
   });
   document.addEventListener("DOMContentLoaded", () => { void init().catch((error) => showError(error.message)); });
 })();

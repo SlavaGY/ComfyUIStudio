@@ -303,7 +303,8 @@ def test_stop_processes_never_touches_the_view(env):
     env.ctl.comfy_process, env.ctl.imagine_process = env.comfy(), env.imagine()
     env.ctl.stop_processes()
     assert env.view.mock_calls == []
-    env.cw.stop.assert_not_called()
+    env.cw.stop.assert_called_once_with()
+    env.iw.stop.assert_called_once_with()
 
 
 def test_stop_without_any_process_is_safe(env):

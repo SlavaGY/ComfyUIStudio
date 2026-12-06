@@ -25,7 +25,10 @@
   <main class="editor-layout">
     <section class="editor-controls" aria-labelledby="editorTitle">
       <div class="editor-heading"><h1 id="editorTitle" data-i18n="Редактор изображений">Редактор изображений</h1><p data-i18n="Прикрепите исходник и опишите изменения. Второе изображение можно использовать как референс.">Прикрепите исходник и опишите изменения. Второе изображение можно использовать как референс.</p></div>
-      <div class="notice" id="modelWarning" role="status" hidden></div>
+      <div class="notice" id="modelWarning" hidden>
+        <div id="modelWarningText" role="status"></div>
+        <button type="button" class="btn-ghost" id="checkModels" data-i18n="Проверить снова">Проверить снова</button>
+      </div>
       <form id="editForm">
         <div class="card source-card">
           <div class="section-head"><h2 data-i18n="Изображения">Изображения</h2><span class="hint" id="imageCount">0 / 2</span></div>
@@ -81,7 +84,7 @@
         <div class="result-error" id="resultError" role="alert" hidden></div>
       </div>
       <div class="result-actions" id="resultActions" hidden><button type="button" class="btn-ghost" id="reuseResult" data-i18n="Использовать как исходник">Использовать как исходник</button><a class="btn-primary" id="downloadResult" download data-i18n="Скачать">Скачать</a><span class="hint" id="resultSeed"></span></div>
-      <div class="history-head"><h3 data-i18n="Недавние обработки">Недавние обработки</h3><span class="hint" id="historyCount"></span></div>
+      <div class="history-head"><h3 data-i18n="История обработок">История обработок</h3><span class="hint" id="historyCount"></span></div>
       <div class="job-history" id="history"></div>
     </section>
   </main>

@@ -77,6 +77,27 @@ def test_unknown_jobs_are_not_claimed_from_another_apps_comfy_history(env):
     comfy.get_history.assert_not_called()
 
 
+def test_status_reuses_the_history_snapshot_and_detects_replacement(env, monkeypatch, tmp_path):
+    client, comfy = env
+    path = tmp_path / "jobs.json"
+    first = {"state": "done", "images": [{"filename": "first.png"}]}
+    second = {"state": "done", "images": [{"filename": "other.png"}]}
+    config_store.atomic_write_json(path, [{"prompt_id": JOB, "result": first}])
+    load = MagicMock(wraps=config_store.load_json)
+    monkeypatch.setattr(config_store, "load_json", load)
+    status_url = f"/api/generate/{JOB}/status"
+
+    assert client.get("/api/jobs").json()["jobs"][0]["result"] == first
+    assert client.get(status_url).json() == first
+    assert client.get(status_url).json() == first
+    load.assert_called_once_with(path, expected_type=list)
+
+    config_store.atomic_write_json(path, [{"prompt_id": JOB, "result": second}])
+    assert client.get(status_url).json() == second
+    assert load.call_count == 2
+    comfy.get_history.assert_not_called()
+
+
 def test_upload_reuses_content_addressed_input_across_filenames(env, monkeypatch):
     client, _ = env
     captured = []

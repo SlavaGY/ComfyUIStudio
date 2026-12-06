@@ -6,9 +6,13 @@
 
   function groupJobs(jobs, now = new Date()) {
     const root = [], folders = new Map();
+    const language = locale();
+    const monthLabel = new Intl.DateTimeFormat(language, {month: "long", year: "numeric"});
+    const dateLabel = new Intl.DateTimeFormat(language, {day: "2-digit", month: "2-digit", year: "numeric"});
+    const today = dayKey(now);
     function folder(parent, key, label) {
       if (!folders.has(key)) {
-        const entry = {key, label, children: [], count: 0};
+        const entry = {key, label: label(), children: [], count: 0};
         folders.set(key, entry); parent.push(entry);
       }
       const entry = folders.get(key);
@@ -18,23 +22,25 @@
     for (const job of [...jobs].sort((a, b) => b.created_at - a.created_at)) {
       const date = new Date(job.created_at * 1000);
       if (!Number.isFinite(date.getTime())) {
-        folder(root, "undated", t("Без даты")).push(job);
+        folder(root, "undated", () => t("Без даты")).push(job);
         continue;
       }
-      if (dayKey(date) === dayKey(now)) { root.push(job); continue; }
+      const day = dayKey(date);
+      if (day === today) { root.push(job); continue; }
       let parent = root;
       if (date.getFullYear() !== now.getFullYear() || date.getMonth() !== now.getMonth()) {
         parent = folder(root, `month-${date.getFullYear()}-${date.getMonth()}`,
-          date.toLocaleDateString(locale(), {month: "long", year: "numeric"}));
+          () => monthLabel.format(date));
       }
-      folder(parent, `day-${dayKey(date)}`, date.toLocaleDateString(locale(),
-        {day: "2-digit", month: "2-digit", year: "numeric"})).push(job);
+      folder(parent, `day-${day}`, () => dateLabel.format(date)).push(job);
     }
     return root;
   }
 
   window.createEditorHistory = (root, {onSelect, statusLabel}) => {
     const views = new Map();
+    const openFolders = new Set();
+    let groups = [], selectedJob, timeLabel;
     function jobView(job, selected) {
       const key = job.prompt_id;
       let view = views.get(key);
@@ -67,8 +73,9 @@
         view.media.textContent = statusLabel(job);
       }
       if (url) view.media.className = "history-media";
-      view.caption.textContent = `${new Date(job.created_at * 1000).toLocaleTimeString(locale(),
-        {hour: "2-digit", minute: "2-digit"})} · ${job.image_count ?? 0} ${t("реф.")}`;
+      const date = new Date(job.created_at * 1000);
+      const time = Number.isFinite(date.getTime()) ? timeLabel.format(date) : "—";
+      view.caption.textContent = `${time} · ${job.image_count ?? 0} ${t("реф.")}`;
       return view.node;
     }
     function renderEntries(parent, entries, selected, live) {
@@ -81,9 +88,18 @@
           const body = document.createElement("div");
           node.className = "history-folder"; body.className = "job-history";
           node.append(summary, body); view = {node, summary, body}; views.set(entry.key, view);
+          const key = entry.key;
+          node.open = openFolders.has(key);
+          node.addEventListener("toggle", () => {
+            if (views.get(key) !== view || node.open === openFolders.has(key)) return;
+            if (node.open) openFolders.add(key);
+            else openFolders.delete(key);
+            renderVisible();
+          });
         }
         view.summary.textContent = `${entry.label} · ${entry.count}`;
-        renderEntries(view.body, entry.children, selected, live);
+        if (view.node.open) renderEntries(view.body, entry.children, selected, live);
+        else if (view.body.children.length) view.body.replaceChildren();
         return view.node;
       });
       // Keep nodes attached and src untouched when order/content is unchanged.
@@ -92,11 +108,17 @@
       });
       while (parent.children.length > nodes.length) parent.lastElementChild.remove();
     }
+    function renderVisible() {
+      const live = new Set();
+      renderEntries(root, groups, selectedJob, live);
+      for (const key of views.keys()) if (!live.has(key)) views.delete(key);
+    }
     return {
       render(jobs, selected, now) {
-        const live = new Set();
-        renderEntries(root, groupJobs(jobs, now), selected, live);
-        for (const key of views.keys()) if (!live.has(key)) views.delete(key);
+        groups = groupJobs(jobs, now);
+        selectedJob = selected;
+        timeLabel = new Intl.DateTimeFormat(locale(), {hour: "2-digit", minute: "2-digit"});
+        renderVisible();
       },
     };
   };

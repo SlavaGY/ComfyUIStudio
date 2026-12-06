@@ -292,9 +292,9 @@ class LaunchController(QObject):
     # -- отмена / остановка --------------------------------------------------
 
     def cancel(self):
-        self.launch_watcher.stop()
-        self.imagine_launch_watcher.stop()
         if self._keep_comfy_on_failure:
+            self.launch_watcher.stop()
+            self.imagine_launch_watcher.stop()
             self._stop_pending_app()
         else:
             self.stop_processes()
@@ -309,8 +309,6 @@ class LaunchController(QObject):
         """Остановка по просьбе пользователя (кнопка/трей): процессы +
         сброс статуса на странице настроек. Переключение страницы и
         выгрузку браузера делает окно."""
-        self.launch_watcher.stop()
-        self.imagine_launch_watcher.stop()
         complete = self.stop_processes(include_shared=True)
         self._view.hide_launch_progress()
         self._view.set_status("" if complete else self._view._tr("Не удалось остановить все процессы."))
@@ -323,6 +321,8 @@ class LaunchController(QObject):
     def stop_processes(self, include_shared=False):
         """Только процессы, без обращений к виду (используется и при
         выходе из приложения)."""
+        self.launch_watcher.stop()
+        self.imagine_launch_watcher.stop()
         complete = True
         processes = list(self._app_processes.values())
         if self.imagine_process is not None and self.imagine_process not in processes:

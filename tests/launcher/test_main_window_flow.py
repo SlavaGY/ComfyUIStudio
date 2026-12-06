@@ -227,20 +227,93 @@ def test_lm_studio_stop_returns_to_settings_without_stopping_other_services(win)
     win.launch_controller.stop.assert_not_called()
 
 
-def test_failed_lm_studio_shutdown_keeps_studio_and_other_services_alive(win):
-    win._quitting = True
-    win.lm_studio = MagicMock()
-    win.lm_studio.stop.return_value = False
-    win.resource_monitor = MagicMock()
-    win.tray = MagicMock()
+@pytest.fixture
+def shutdown(win, lw, monkeypatch):
+    for name in ("lm_studio", "lm_studio_app", "resource_monitor", "tray", "remote", "rvc", "rvc_browser_page"):
+        setattr(win, name, MagicMock())
     win.showNormal = MagicMock()
-    event = MagicMock()
-    win.closeEvent(event)
-    event.ignore.assert_called_once()
-    event.accept.assert_not_called()
+    win.launch_controller.is_comfy_running.return_value = True
+    win.launch_controller.running_port.return_value = 9077
+
+    def close():
+        event = MagicMock()
+        win.closeEvent(event)
+        return event.accept.called
+
+    win.close = MagicMock(side_effect=close)
+    client = MagicMock()
+    client.return_value.get_queue.return_value = SimpleNamespace(running=2, pending=5)
+    monkeypatch.setattr(lw, "ComfyAPIClient", client)
+    dialog = MagicMock()
+    accept, cancel = object(), object()
+    dialog.addButton.side_effect = lambda text, _role: cancel if text == "Отмена" else accept
+    dialog.clickedButton.return_value = accept
+    message_box = MagicMock(return_value=dialog)
+    monkeypatch.setattr(lw, "QMessageBox", message_box)
+    timer = MagicMock()
+    application = MagicMock()
+    monkeypatch.setattr(lw, "QTimer", timer)
+    monkeypatch.setattr(lw, "QApplication", application)
+    return SimpleNamespace(
+        dialog=dialog, accept=accept, cancel=cancel, message_box=message_box,
+        client=client.return_value, timer=timer, quit=application.instance().quit,
+    )
+
+
+def test_cancelled_restart_does_not_turn_the_next_tray_quit_into_a_restart(win, shutdown):
+    shutdown.dialog.clickedButton.side_effect = [shutdown.cancel, shutdown.accept]
+    win.restart_studio()
+
+    assert shutdown.message_box.call_args.args[1] == "Перезапустить Studio"
+    assert "Выполняемые задания — 2. Ожидающие задания — 5." in shutdown.message_box.call_args.args[2]
+    win.lm_studio.stop.assert_not_called()
+    win.launch_controller.stop_processes.assert_not_called()
+    shutdown.timer.singleShot.assert_not_called()
+    assert not win._quitting and not win._stop_confirmation_pending
+
+    shutdown.client.get_queue.return_value = None
+    win._quit_from_tray()
+
+    assert shutdown.message_box.call_args.args[1] == "Выйти из Studio"
+    assert "Не удалось получить состояние очереди" in shutdown.message_box.call_args.args[2]
+    assert [call.kwargs["port"] for call in shutdown.client.get_queue.call_args_list] == [9077, 9077]
+    win.launch_controller.stop_processes.assert_called_once_with()
+    shutdown.timer.singleShot.assert_called_once_with(400, shutdown.quit)
+
+
+@pytest.mark.parametrize("blocked_controller", ["lm_studio", "lm_studio_app"])
+def test_failed_lm_studio_shutdown_keeps_comfyui_and_drops_the_restart(win, shutdown, blocked_controller):
+    blocking = getattr(win, blocked_controller)
+    blocking.stop.return_value = False
+
+    win.restart_studio()
+
+    win.close.assert_not_called()
+    win.launch_controller.stop_processes.assert_not_called()
+    win.remote.stop.assert_not_called()
+    win.browser_page.unload.assert_not_called()
     win.resource_monitor.stop.assert_not_called()
     win.tray.hide.assert_not_called()
-    assert not win._quitting
+    shutdown.timer.singleShot.assert_not_called()
+    win.showNormal.assert_called_once_with()
+    assert not win._quitting and not win._stop_confirmation_pending
+
+    blocking.stop.return_value = True
+    win._quit_from_tray()
+    shutdown.timer.singleShot.assert_called_once_with(400, shutdown.quit)
+
+
+def test_confirmed_restart_releases_lm_studio_before_stopping_comfyui(win, shutdown):
+    calls = []
+    shutdown.dialog.exec.side_effect = lambda: calls.append("confirm")
+    win.lm_studio.stop.side_effect = lambda: calls.append("native") or True
+    win.lm_studio_app.stop.side_effect = lambda: calls.append("web") or True
+    win.launch_controller.stop_processes.side_effect = lambda: calls.append("comfy")
+
+    win.restart_studio()
+
+    assert calls == ["confirm", "native", "web", "comfy"]
+    shutdown.timer.singleShot.assert_called_once_with(400, win._relaunch_process)
 
 
 def test_minimizing_to_tray_leaves_lm_studio_running(win):

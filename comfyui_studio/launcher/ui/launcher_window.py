@@ -77,13 +77,6 @@ class MainWindow(QMainWindow):
         self._quitting = False
         self._stop_queue_task = BackgroundTask(self)
         self._stop_confirmation_pending = False
-        # НОВОЕ: см. restart_studio()/closeEvent() ниже -- этап 4
-        # дорожной карты, доработка по замечанию пользователя (кнопки
-        # выхода/перезапуска ВСЕЙ Studio вместо тех же кнопок только для
-        # PromptVault внутри его собственных настроек, см.
-        # comfyui_studio/promptvault/ui/settings_window.py, параметр
-        # standalone).
-        self._pending_restart = False
 
         self.log_bridge = ProcessLogBridge()
         self.log_bridge.line_received.connect(self._on_process_log_line)
@@ -295,44 +288,54 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentWidget(self.settings_page)
 
     def _stop_and_show_settings(self):
+        self._check_comfy_queue(self._confirm_stop_and_show_settings)
+
+    def _check_comfy_queue(self, on_done):
         if self._quitting or self._stop_confirmation_pending:
             return
         self._stop_confirmation_pending = True
+
+        def finish(queue, error):
+            try:
+                on_done(queue, error)
+            finally:
+                self._stop_confirmation_pending = False
+
         self._stop_queue_task.run(
             lambda: ComfyAPIClient().get_queue(port=self._get_running_port() or active_port(COMFYUI)),
-            self._confirm_stop_and_show_settings,
+            finish,
         )
 
-    def _confirm_stop_and_show_settings(self, queue, error):
-        try:
-            if self._quitting:
-                return
-            tr = self.settings_page._tr
-            title = tr("Остановить ComfyUI")
-            message = tr("Остановить общий сервер ComfyUI и зависимые приложения?")
-            if queue is None or error is not None:
-                message += "\n\n" + tr("Не удалось получить состояние очереди ComfyUI.")
-            elif queue.running or queue.pending:
-                message += "\n\n" + tr(
-                    "Выполняемые задания — {}. Ожидающие задания — {}. "
-                    "Остановка прервёт выполнение и очистит очередь."
-                ).format(queue.running, queue.pending)
+    def _confirm_comfy_action(self, action, message, queue, error):
+        tr = self.settings_page._tr
+        title = tr(action)
+        message = tr(message)
+        if queue is None or error is not None:
+            message += "\n\n" + tr("Не удалось получить состояние очереди ComfyUI.")
+        elif queue.running or queue.pending:
+            message += "\n\n" + tr(
+                "Выполняемые задания — {}. Ожидающие задания — {}. "
+                "Остановка прервёт выполнение и очистит очередь."
+            ).format(queue.running, queue.pending)
 
-            dialog = QMessageBox(QMessageBox.Warning, title, message, parent=self)
-            stop = dialog.addButton(title, QMessageBox.AcceptRole)
-            cancel = dialog.addButton(tr("Отмена"), QMessageBox.RejectRole)
-            dialog.setDefaultButton(cancel)
-            dialog.setEscapeButton(cancel)
-            dialog.exec()
-            confirmed = dialog.clickedButton() is stop
-            dialog.deleteLater()
-            if confirmed:
-                self.browser_page.unload()
-                self._browser_mode = None
-                self.launch_controller.stop()
-                self.stack.setCurrentWidget(self.settings_page)
-        finally:
-            self._stop_confirmation_pending = False
+        dialog = QMessageBox(QMessageBox.Warning, title, message, parent=self)
+        accept = dialog.addButton(title, QMessageBox.AcceptRole)
+        cancel = dialog.addButton(tr("Отмена"), QMessageBox.RejectRole)
+        dialog.setDefaultButton(cancel)
+        dialog.setEscapeButton(cancel)
+        dialog.exec()
+        confirmed = dialog.clickedButton() is accept
+        dialog.deleteLater()
+        return confirmed
+
+    def _confirm_stop_and_show_settings(self, queue, error):
+        if self._confirm_comfy_action(
+            "Остановить ComfyUI", "Остановить общий сервер ComfyUI и зависимые приложения?", queue, error,
+        ):
+            self.browser_page.unload()
+            self._browser_mode = None
+            self.launch_controller.stop()
+            self.stack.setCurrentWidget(self.settings_page)
 
     # -- LM Studio ---------------------------------------------------------
 
@@ -511,8 +514,7 @@ class MainWindow(QMainWindow):
         self.activateWindow()
 
     def _quit_from_tray(self):
-        self._quitting = True
-        self.close()
+        self._request_shutdown()
 
     def quit_studio(self):
         """Полностью закрывает ВСЮ ComfyUI Studio (лаунчер + окна
@@ -523,31 +525,47 @@ class MainWindow(QMainWindow):
         в AdvancedSettingsPage — сюда попадаем, только если пользователь
         согласился."""
         log.info("Завершение работы ComfyUI Studio по запросу пользователя (Настройки)")
-        self._quitting = True
-        self.close()
+        self._request_shutdown()
 
     def restart_studio(self):
-        """Перезапускает ВСЮ ComfyUI Studio целиком -- закрывает текущий
-        процесс так же аккуратно, как обычный выход (closeEvent ниже:
-        останавливает ComfyUI, если запущен, копит ResourceMonitor/трей/
-        QtWebEngine), а затем заменяет процесс новым запуском. Подтверждение
-        уже было запрошено в AdvancedSettingsPage.
-
-        До этой доработки в едином дереве настроек была только кнопка
-        Restart САМОГО PromptVault (см. comfyui_studio/promptvault/ui/
-        settings_window.py) — в монолитной сборке она была не просто
-        бесполезной, а опасной: PromptVault перезапускает себя через
-        os.execv() безусловно, что в общем процессе означало бы убить
-        ВЕСЬ процесс (лаунчер + управление ComfyUI) и поднять вместо
-        него ТОЛЬКО PromptVault. См. MainWindow.__init__(standalone=...)
-        и SettingsWindow(standalone=...) в PromptVault — кнопки
-        Restart/Quit там теперь скрыты, когда PromptVault открыт в этом
-        же процессе, а полноценные Studio-wide аналоги — вот эти два
-        метода."""
         log.info("Перезапуск ComfyUI Studio по запросу пользователя (Настройки)")
-        self._pending_restart = True
+        self._request_shutdown(restart=True)
+
+    def _request_shutdown(self, *, restart=False):
+        if self._quitting or self._stop_confirmation_pending:
+            return
+        if self.launch_controller.is_comfy_running() or (
+            self.remote.is_running() and active_port(COMFYUI) is not None
+        ):
+            self._check_comfy_queue(lambda queue, error: self._confirm_shutdown(restart, queue, error))
+        else:
+            self._finish_shutdown(restart)
+
+    def _confirm_shutdown(self, restart, queue, error):
+        if restart:
+            action = "Перезапустить Studio"
+            message = "Остановить ComfyUI и перезапустить Studio?"
+        else:
+            action = "Выйти из Studio"
+            message = "Остановить ComfyUI и выйти из Studio?"
+        if self._confirm_comfy_action(action, message, queue, error):
+            self._finish_shutdown(restart)
+
+    def _finish_shutdown(self, restart):
         self._quitting = True
-        self.close()
+        # LM Studio can veto the exit. Preserve ComfyUI and its queue until
+        # both controllers have released their processes.
+        if not self.lm_studio.stop() or not self.lm_studio_app.stop():
+            self._quitting = False
+            self.showNormal()
+            return
+
+        if not self.close():
+            self._quitting = False
+            return
+        # Give QtWebEngine time to delete pages and flush persistent storage.
+        finish = self._relaunch_process if restart else QApplication.instance().quit
+        QTimer.singleShot(400, finish)
 
     def closeEvent(self, event):
         if not self._quitting:
@@ -565,31 +583,7 @@ class MainWindow(QMainWindow):
                 )
             return
 
-        if self.launch_controller.is_comfy_running():
-            reply = QMessageBox.question(
-                self,
-                APP_NAME,
-                "ComfyUI ещё запущен. Остановить процесс и выйти?",
-                QMessageBox.Yes | QMessageBox.No,
-            )
-            if reply != QMessageBox.Yes:
-                event.ignore()
-                self._quitting = False
-                return
-            self.launch_controller.stop_processes()
-
-        if not self.lm_studio.stop():
-            event.ignore()
-            self._quitting = False
-            self.showNormal()
-            return
-
-        if not self.lm_studio_app.stop():
-            event.ignore()
-            self._quitting = False
-            self.showNormal()
-            return
-
+        self.launch_controller.stop_processes()
         self.resource_monitor.stop()
         self.tray.hide()
         # Remote независим от ComfyUI (см. §0.1 дорожной карты) -- всегда
@@ -613,18 +607,6 @@ class MainWindow(QMainWindow):
         # с чистого листа, а сами воркфлоу приходится открывать заново.
         self.browser_page.unload()
         event.accept()
-
-        # setQuitOnLastWindowClosed(False) держит цикл событий живым,
-        # пока мы явно не попросим его завершиться — иначе процесс
-        # остаётся висеть в диспетчере задач после закрытия окна.
-        # Небольшая задержка перед фактическим quit()/перезапуском даёт
-        # QtWebEngine время дообработать deleteLater() старой страницы и
-        # сбросить её хранилище на диск, прежде чем процесс будет
-        # завершён (или заменён новым, см. restart_studio() выше).
-        if self._pending_restart:
-            QTimer.singleShot(400, self._relaunch_process)
-        else:
-            QTimer.singleShot(400, QApplication.instance().quit)
 
     def _relaunch_process(self):
         """Замещает текущий процесс новым запуском -- см. restart_studio()

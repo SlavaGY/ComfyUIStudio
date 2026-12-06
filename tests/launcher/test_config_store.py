@@ -268,7 +268,7 @@ def test_remote_controller_with_store_does_not_read_disk(monkeypatch):
     assert created == [{
         "host": "0.0.0.0", "port": 7862, "comfy_host": "127.0.0.1",
         "comfy_port": 8200, "imagine_port": 7999, "imagine_pony_port": None,
-        "lm_studio_port": 7864,
+        "lm_studio_port": 7864, "ieditor_port": 7865,
     }]
 
 
@@ -335,6 +335,56 @@ def test_missing_comfy_folder_only_affects_comfy_tools(qtbot, disk):
         assert not page.launch_btn.isHidden()
         page.launch_btn.click()
     assert launched == ["rvc", "rvc_gradio", "lm_studio_app", "lm_studio"]
+
+
+@pytest.mark.parametrize("appearance", ["legacy", "glass-city", "black-terminal"])
+def test_moved_comfy_folder_can_be_reselected_below_the_launch_error(
+    qtbot, disk, monkeypatch, tmp_path, appearance,
+):
+    from comfyui_studio.launcher.ui import settings_page as sp_mod
+    from comfyui_studio.themes.theme_manager import ThemeManager
+
+    original = tmp_path / "ComfyUI_windows_portable"
+    moved = tmp_path / "ComfyUI_moved"
+    (original / "python_embeded").mkdir(parents=True)
+    (original / "ComfyUI").mkdir()
+    (original / "python_embeded" / "python.exe").touch()
+    (original / "ComfyUI" / "main.py").touch()
+    (original / "run_cpu.bat").touch()
+    store = ConfigStore()
+    store.update({
+        "root_path": str(original), "script": "run_cpu.bat", "studio_interface": appearance,
+    })
+    page = sp_mod.SettingsPage(store, ThemeManager())
+    qtbot.addWidget(page)
+    launched = []
+    page.launch_requested.connect(launched.append)
+    original.rename(moved)
+    monkeypatch.setattr(sp_mod, "active_port", lambda _: None)
+    choices = iter(("", str(moved)))
+    monkeypatch.setattr(sp_mod.QFileDialog, "getExistingDirectory", lambda *_: next(choices))
+
+    assert page.choose_comfy_root_btn.isHidden()
+    page.launch_btn.click()
+    assert not launched
+    assert page.status_label.text() == "Указанная папка не существует"
+    assert not page.choose_comfy_root_btn.isHidden()
+    notice_layout = page.status_label.parentWidget().layout()
+    assert notice_layout.indexOf(page.choose_comfy_root_btn) == notice_layout.indexOf(page.status_label) + 1
+
+    page.choose_comfy_root_btn.click()
+    assert _on_disk(disk)["root_path"] == str(original)
+    assert not page.choose_comfy_root_btn.isHidden()
+    page.choose_comfy_root_btn.click()
+    assert _on_disk(disk)["root_path"] == str(moved)
+    assert page.status_label.text() == ""
+    assert page.choose_comfy_root_btn.isHidden()
+    assert not page.launch_btn.isHidden()
+
+    page.launch_btn.click()
+    assert len(launched) == 1
+    assert launched[0]["root_path"] == str(moved)
+    assert launched[0]["script"] == "run_cpu.bat"
 
 
 def test_launch_flushes_pending_edit_and_launches_with_it(qapp, disk, monkeypatch, tmp_path):

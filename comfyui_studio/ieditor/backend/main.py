@@ -7,12 +7,12 @@ import uuid
 from io import BufferedIOBase
 from pathlib import PurePosixPath
 from tempfile import SpooledTemporaryFile
-from typing import Any, BinaryIO, Literal, cast
+from typing import BinaryIO, Literal, cast
 from urllib.parse import urlencode
 
 import httpx
 from fastapi import FastAPI, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
 from comfyui_studio.imagine.backend.comfy_client import ComfyClient, ComfyUIError
@@ -188,12 +188,12 @@ def generate(body: FormState):
 
 @app.get("/api/jobs")
 def jobs():
-    return {"jobs": config_store.load_jobs()}
+    return JSONResponse({"jobs": config_store.load_jobs()})
 
 
 @app.post("/api/jobs/{prompt_id}/restore")
 def restore_job(prompt_id: uuid.UUID):
-    job = next((job for job in config_store.load_jobs() if job.get("prompt_id") == str(prompt_id)), None)
+    job = config_store.get_job(str(prompt_id))
     if job is None:
         raise HTTPException(404, "Задание IEditor не найдено.")
     refs = job.get("input_images") or []
@@ -246,7 +246,7 @@ def execution_error(entry):
 @app.get("/api/generate/{prompt_id}/status")
 def generation_status(prompt_id: uuid.UUID):
     target = str(prompt_id)
-    saved: dict[str, Any] = next((job for job in config_store.load_jobs() if job.get("prompt_id") == target), {})
+    saved = config_store.get_job(target)
     if not saved:
         return {"state": "unknown"}
     if saved.get("result"):
@@ -284,7 +284,7 @@ def generation_status(prompt_id: uuid.UUID):
 def interrupt(prompt_id: uuid.UUID):
     # Do not stop a generation submitted by another Studio app or browser.
     target = str(prompt_id)
-    if not any(job.get("prompt_id") == target for job in config_store.load_jobs()):
+    if config_store.get_job(target) is None:
         raise HTTPException(404, "Задание IEditor не найдено.")
     client = get_client()
     try:

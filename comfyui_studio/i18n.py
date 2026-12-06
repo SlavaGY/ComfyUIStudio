@@ -183,6 +183,10 @@ TRANSLATIONS = {
         "Остановить общий сервер ComfyUI и зависимые приложения?": (
             "Stop the shared ComfyUI server and its apps?"
         ),
+        "Перезапустить Studio": "Restart Studio",
+        "Выйти из Studio": "Quit Studio",
+        "Остановить ComfyUI и перезапустить Studio?": "Stop ComfyUI and restart Studio?",
+        "Остановить ComfyUI и выйти из Studio?": "Stop ComfyUI and quit Studio?",
         "Не удалось получить состояние очереди ComfyUI.": "Could not get the ComfyUI queue status.",
         "Выполняемые задания — {}. Ожидающие задания — {}. "
         "Остановка прервёт выполнение и очистит очередь.": (

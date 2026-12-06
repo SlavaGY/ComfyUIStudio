@@ -52,7 +52,7 @@
     "Остановить": "Stop",
     "Использовать как исходник": "Use as source",
     "Скачать": "Download",
-    "Недавние обработки": "Recent edits",
+    "История обработок": "Edit history",
     "Закрыть": "Close",
     "Не удалось сохранить состояние формы": "Could not save the form",
     "Загрузка изображения…": "Uploading image…",
@@ -75,7 +75,10 @@
     "Модели выгружены из памяти": "Models unloaded from memory",
     "Не удалось загрузить результат": "Could not load the result",
     "Результат добавлен как исходник": "Result added as source",
-    "В ComfyUI не найдены файлы: {files}": "Files not found in ComfyUI: {files}"
+    "В ComfyUI не найдены файлы: {files}": "Files not found in ComfyUI: {files}",
+    "Не удалось проверить модели IEditor.": "Could not check the IEditor models.",
+    "Проверка моделей…": "Checking models…",
+    "Проверить снова": "Check again"
   };
   window.I18N = window.createI18n({storagePrefix: "ieditor", EN});
   window.t = window.I18N.t;

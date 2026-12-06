@@ -133,6 +133,7 @@ class SettingsPage(QWidget):
         self._child_windows: dict = {}
         self._comfy_busy = False
         self._comfy_launching = False
+        self._invalid_comfy_root = None
         self._shared_comfy_port = None
         self._rvc_busy = False
         self._lm_studio_busy = False
@@ -288,10 +289,14 @@ class SettingsPage(QWidget):
         root.addWidget(self.tools_box)
         self._refresh_external_status()
 
+        notice = QWidget()
+        self._notice_layout = QVBoxLayout(notice)
+        self._notice_layout.setContentsMargins(0, 0, 0, 0)
         self.status_label = QLabel("")
         self.status_label.setStyleSheet("color: #d9534f;")
         self.status_label.setWordWrap(True)
-        root.addWidget(self.status_label)
+        self._notice_layout.addWidget(self.status_label)
+        root.addWidget(notice)
 
         self.log_panel = LogPanel(loc)
         self.log_panel.setMinimumHeight(160)
@@ -348,7 +353,7 @@ class SettingsPage(QWidget):
             "web_apps": self.web_apps_row,
             "settings": settings_row,
             "tools": self.tools_box,
-            "notice": self.status_label,
+            "notice": notice,
             "log": self.log_panel,
             "resources": self.resource_bar,
             "progress": self.progress_row,
@@ -476,15 +481,24 @@ class SettingsPage(QWidget):
 
     def _refresh_launch_btn(self):
         mode = self.selected_mode()
+        comfy_mode = is_comfy_family(mode)
         busy = self._comfy_launching or self._rvc_busy or (
             is_lm_studio_mode(mode) and self._lm_studio_busy
         )
+        root_path = self.config.get("root_path") or ""
+        if self._invalid_comfy_root is not None and (not comfy_mode or self._invalid_comfy_root != root_path):
+            self._invalid_comfy_root = None
+            self.status_label.clear()
+        has_folder_error = self._invalid_comfy_root is not None
         needs_folder = (
-            is_comfy_family(mode)
-            and not (self.config.get("root_path") or "").strip()
+            comfy_mode
+            and (not root_path.strip() or has_folder_error)
             and not self._comfy_busy
             and self._shared_comfy_port is None
         )
+        picker_layout = self._notice_layout if has_folder_error else self._sections["launch"]
+        if picker_layout.indexOf(self.choose_comfy_root_btn) == -1:
+            picker_layout.addWidget(self.choose_comfy_root_btn, alignment=Qt.AlignLeft)
         self.choose_comfy_root_btn.setVisible(needs_folder)
         self.choose_comfy_root_btn.setEnabled(not busy)
         self.launch_btn.setVisible(not needs_folder)
@@ -496,12 +510,17 @@ class SettingsPage(QWidget):
             return
         ok, message = validate_portable_root(root_path)
         if not ok:
-            self.set_status(self._tr(message))
-            log.warning("Проверка папки не пройдена: %s", message)
+            self._show_comfy_root_error(message)
             return
         self.settings_dialog.comfyui_page.set_root_path(root_path)
         self.settings_dialog.flush()
         self.set_status("")
+
+    def _show_comfy_root_error(self, message):
+        self._invalid_comfy_root = self.config.get("root_path") or ""
+        self.status_label.setText(self._tr(message))
+        log.warning("Проверка папки не пройдена: %s", message)
+        self._refresh_launch_btn()
 
     def set_lm_studio_state(self, state, message=""):
         self._lm_studio_busy = state in ("starting", "running", "failed_active")
@@ -627,6 +646,9 @@ class SettingsPage(QWidget):
 
     def set_status(self, text):
         self.status_label.setText(text)
+        if self._invalid_comfy_root is not None:
+            self._invalid_comfy_root = None
+            self._refresh_launch_btn()
 
     def _tr(self, text):
         return self.loc.tr(text) if self.loc is not None else text
@@ -802,8 +824,7 @@ class SettingsPage(QWidget):
         root_path = cfg.get("root_path", "")
         ok, msg = validate_portable_root(root_path)
         if not ok:
-            self.set_status(self._tr(msg))
-            log.warning("Проверка папки не пройдена: %s", msg)
+            self._show_comfy_root_error(msg)
             return
         script = cfg.get("script", "")
         if not script:
