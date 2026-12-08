@@ -71,8 +71,12 @@ def _registry():
 
 
 def active_ports():
+    return {mode: port for mode, (_, _, port) in active_workloads().items() if port is not None}
+
+
+def active_workloads() -> dict[str, WorkloadIdentity]:
     with _registry() as live:
-        return {mode: port for mode, (_, _, port) in live.items() if port is not None}
+        return {mode: (pid, created, port) for mode, (pid, created, port) in live.items()}
 
 
 def active_port(mode):

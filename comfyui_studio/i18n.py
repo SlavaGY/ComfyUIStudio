@@ -94,6 +94,23 @@ TRANSLATIONS = {
         "Шаги": "Steps",
         "Шаги ComfyUI": "ComfyUI steps",
         "Очередь ComfyUI": "ComfyUI queue",
+        "Источник": "Source",
+        "Состояние": "Status",
+        "Позиция": "Position",
+        "Прогресс": "Progress",
+        "Оценка времени": "Estimated time",
+        "ID задания": "Job ID",
+        "Открыть задание": "Open job",
+        "Убрать из очереди": "Remove from queue",
+        "Заданий в очереди нет.": "The queue is empty.",
+        "Связь с ComfyUI прервана. Последнее обновление в {}.": "Connection to ComfyUI lost. Last updated at {}.",
+        "Нет связи с ComfyUI.": "ComfyUI is disconnected.",
+        "Источник неизвестен": "Unknown source",
+        "Отменено": "Cancelled",
+        "Неизвестный статус": "Unknown status",
+        "Не удалось открыть инструмент для этого задания.": "Could not open the tool for this job.",
+        "Задание уже вышло из очереди.": "This job has left the queue.",
+        "Не удалось убрать задание из очереди. Проверьте его состояние.": "Could not remove the job. Check its status.",
         "Язык интерфейса:": "Language:",
         "Синхронизировать тему ComfyUI с темой приложения (ближайший встроенный вариант)": (
             "Sync ComfyUI's own theme with the app theme (closest built-in match)"
@@ -173,6 +190,11 @@ TRANSLATIONS = {
         "Остановить": "Stop",
         "\u2190 Настройки": "\u2190 Settings",
         "← В лаунчер": "← Back to launcher",
+        "В лаунчер": "Launcher",
+        "Закрыть вкладку": "Close tab",
+        "Не удалось сохранить черновик IEditor. Повторите сохранение перед закрытием.": (
+            "Could not save the IEditor draft. Try saving again before closing."
+        ),
         "Вернуться в лаунчер. ComfyUI продолжит работу.": (
             "Back to the launcher. ComfyUI will keep running."
         ),

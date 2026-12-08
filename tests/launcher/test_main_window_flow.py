@@ -44,6 +44,10 @@ def _make_window(lw):
     win.settings_page = MagicMock()
     win.browser_page = MagicMock()
     win.stack = MagicMock()
+    win.workspace = MagicMock()
+    win.workspace.page.return_value = win.browser_page
+    win.workspace.flush_ieditor_draft.side_effect = lambda finish: finish(True)
+    win._workspace_ready = {}
     win.theme_manager = MagicMock()
     win.config = MagicMock()
     win.config.cfg = {"port": 1111, "sync_comfy_theme": True}  # «живой» конфиг — НЕ для сессии
@@ -51,6 +55,7 @@ def _make_window(lw):
     win._browser_mode = "comfyui"
     win._quitting = False
     win._stop_confirmation_pending = False
+    win._stop_draft_pending = False
     win._stop_queue_task = lw.BackgroundTask(spawn=lambda call: call())
     win._shutdown_pending = False
     win._shutdown_task = lw.BackgroundTask(spawn=lambda call: call())
@@ -63,7 +68,8 @@ def _make_window(lw):
 
 
 @pytest.fixture
-def win(lw):
+def win(lw, monkeypatch):
+    monkeypatch.setattr(lw, "active_workloads", lambda: {})
     return _make_window(lw)
 
 
@@ -113,9 +119,9 @@ def test_stop_confirms_shared_queue_before_changing_anything(win, lw, monkeypatc
     dialog.clickedButton.return_value = stop if confirmed else cancel
     dialog.exec.side_effect = lambda: calls.append("confirm")
     monkeypatch.setattr(lw, "QMessageBox", message_box)
-    win.browser_page.unload.side_effect = lambda: calls.append("unload")
+    win.workspace.flush_ieditor_draft.side_effect = lambda finish: (calls.append("flush"), finish(True))
     win.launch_controller.stop.side_effect = lambda: calls.append("stop")
-    win.stack.setCurrentWidget.side_effect = lambda w: calls.append("show")
+    win.workspace.show_launcher.side_effect = lambda: calls.append("show")
 
     win._stop_and_show_settings()
 
@@ -123,7 +129,7 @@ def test_stop_confirms_shared_queue_before_changing_anything(win, lw, monkeypatc
     assert expected in message_box.call_args.args[2]
     dialog.setDefaultButton.assert_called_once_with(cancel)
     dialog.setEscapeButton.assert_called_once_with(cancel)
-    assert calls == (["confirm", "unload", "stop", "show"] if confirmed else ["confirm"])
+    assert calls == (["confirm", "flush", "stop", "show"] if confirmed else ["confirm"])
     assert not win._stop_confirmation_pending
 
 
@@ -143,7 +149,7 @@ def test_show_settings_keep_running_reports_actual_state(win):
     win.launch_controller.is_comfy_running.return_value = True
     win._show_settings_keep_running()
     win.settings_page.set_server_running.assert_called_with(True, 8188)
-    win.stack.setCurrentWidget.assert_called_with(win.settings_page)
+    win.workspace.show_launcher.assert_called_once_with()
     win.browser_page.unload.assert_not_called()
     win.launch_controller.stop.assert_not_called()
 
@@ -158,16 +164,13 @@ def test_show_settings_keep_running_reports_actual_state(win):
 def test_show_comfyui_browser_opens_embedded_browser(win):
     win._show_comfyui_browser()
     win.settings_page.hide_launch_progress.assert_called_once()
-    win.browser_page.load.assert_called_once_with(8188)
-    win.stack.setCurrentWidget.assert_called_once_with(win.browser_page)
-    assert win._browser_mode == "comfyui"
+    win.workspace.open.assert_called_once_with("comfyui", 8188, None)
 
 
 @pytest.mark.parametrize("mode", ["imagine", "imagine_pony", "ieditor"])
-def test_show_web_app_browser_enables_downloads_for_ieditor_only(win, mode):
+def test_show_web_app_browser_activates_the_requested_tool(win, mode):
     win._show_web_app_browser(mode, 7870)
-    win.browser_page.load.assert_called_once_with(7870, allow_downloads=mode == "ieditor")
-    win.stack.setCurrentWidget.assert_called_once_with(win.browser_page)
+    win.workspace.open.assert_called_once_with(mode, 7870, None)
 
 
 # -- тема ComfyUI ------------------------------------------------------------
@@ -199,18 +202,12 @@ def test_lm_studio_ready_embeds_window_and_switches_page(win):
     win.showNormal = MagicMock()
     win.raise_ = MagicMock()
     win._show_lm_studio(1234567890123)
-    win.lm_studio_page.load.assert_called_once_with(1234567890123)
-    win.stack.setCurrentWidget.assert_called_once_with(win.lm_studio_page)
+    win.workspace.open.assert_called_once_with("lm_studio", 1234567890123, 1234567890123)
 
 
-@pytest.mark.parametrize("needs_reload", [True, False])
-def test_lm_studio_same_port_reopens_missing_or_crashed_page(win, needs_reload):
-    win.lm_studio_browser_page = MagicMock()
-    win.lm_studio_browser_page.needs_reload.return_value = needs_reload
-    win._lm_studio_loaded_port = 7864
+def test_lm_studio_app_opens_in_workspace(win):
     win._show_lm_studio_app(7864)
-    assert win.lm_studio_browser_page.load.call_count == int(needs_reload)
-    win.stack.setCurrentWidget.assert_called_once_with(win.lm_studio_browser_page)
+    win.workspace.open.assert_called_once_with("lm_studio_app", 7864, None)
 
 
 def test_lm_studio_failed_stop_allows_reopening_the_existing_web_server(win):
@@ -226,7 +223,7 @@ def test_lm_studio_stop_returns_to_settings_without_stopping_other_services(win)
     win.lm_studio_page = MagicMock()
     win.stack.currentWidget.return_value = win.lm_studio_page
     win._on_lm_studio_state_changed("stopped", "")
-    win.stack.setCurrentWidget.assert_called_once_with(win.settings_page)
+    win.workspace.drop.assert_called_once_with("lm_studio")
     win.launch_controller.stop.assert_not_called()
 
 
@@ -333,7 +330,6 @@ def test_confirmed_restart_releases_lm_studio_before_stopping_comfyui(win, shutd
 
 
 def test_failed_comfy_stop_updates_partial_state_and_preserves_window(win, shutdown):
-    win._browser_mode = "imagine"
     win.launch_controller.stop_targets.side_effect = [["imagine", "comfyui"], ["comfyui"]]
     win.launch_controller.stop_processes.return_value = False
 
@@ -341,7 +337,7 @@ def test_failed_comfy_stop_updates_partial_state_and_preserves_window(win, shutd
 
     assert "Imagine, ComfyUI" in shutdown.message_box.call_args_list[0].args[2]
     assert shutdown.message_box.call_args.args[2] == "Остались запущенные процессы — ComfyUI."
-    win.browser_page.unload.assert_called_once_with()
+    win.workspace.drop.assert_called_once_with("imagine")
     win.lm_studio.finish_stop.assert_called_once_with(True)
     win.rvc.finish_stop.assert_called_once_with(True)
     win.settings_page.set_server_running.assert_called_once_with(True, 9077)
