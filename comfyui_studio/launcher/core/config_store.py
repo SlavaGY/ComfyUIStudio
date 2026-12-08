@@ -36,6 +36,7 @@ from PySide6.QtCore import QObject, Signal
 
 from .config import load_config, save_config
 from .constants import DEFAULT_CONFIG
+from .launch_profiles import PROFILES_KEY, launch_values, read_profiles, synchronize_profiles
 
 
 class ConfigStore(QObject):
@@ -51,9 +52,14 @@ class ConfigStore(QObject):
         self._cfg = dict(initial) if initial is not None else self._read()
 
     def _read(self):
-        return (self._load or load_config)()
+        cfg = (self._load or load_config)()
+        if PROFILES_KEY in cfg:
+            profiles = read_profiles(cfg)
+            cfg = {**cfg, **launch_values(profiles["profiles"][profiles["active_id"]])}
+        return cfg
 
     def _persist(self):
+        self._cfg = synchronize_profiles(self._cfg)
         (self._save or save_config)(self._cfg)
 
     @property
@@ -67,13 +73,19 @@ class ConfigStore(QObject):
         """Сливает changes в конфиг. True, если что-то изменилось."""
         new = dict(self._cfg)
         new.update(changes)
+        if PROFILES_KEY in changes:
+            profiles = read_profiles(new)
+            active = profiles["profiles"][profiles["active_id"]]
+            new.update(launch_values({**active, **{
+                key: changes[key] for key in ("script", "launch_args") if key in changes
+            }}))
         if new == self._cfg:
             if force_save:
                 self._persist()
             return False
         self._cfg = new
         self._persist()
-        self.changed.emit(new)
+        self.changed.emit(self._cfg)
         return True
 
     def save(self):

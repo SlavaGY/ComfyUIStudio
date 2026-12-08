@@ -40,6 +40,7 @@ from comfyui_studio.web_common.image_stream import stream_image
 from comfyui_studio.web_common.queue_actions import cancel_pending_job
 
 from . import config_store, history_archive, source_store, workflow
+from .storage_routes import router as storage_router
 
 log = logging.getLogger(__name__)
 HISTORY_RETRY_SECONDS = 3
@@ -65,6 +66,7 @@ async def _lifespan(_app: FastAPI):
 app = FastAPI(title="IEditor — ComfyUI Studio", lifespan=_lifespan)
 app.add_middleware(CachePolicyMiddleware)
 register_ui_prefs(app)
+app.include_router(storage_router)
 MAX_UPLOAD_BYTES = MAX_RESULT_BYTES
 
 
@@ -123,6 +125,7 @@ def state():
 
 
 @app.put("/api/state")
+@config_store.using_storage
 def save_state(body: DraftState):
     try:
         revision = config_store.save_state(body.model_dump(exclude={"revision"}), body.revision)
@@ -156,6 +159,7 @@ def image_format(header):
 
 
 @app.post("/api/upload-image")
+@config_store.using_storage
 def upload_image(file: UploadFile):
     file.file.seek(0, 2)
     size = file.file.tell()
@@ -214,6 +218,7 @@ def import_result(body: ImportResult):
 
 
 @app.post("/api/generate")
+@config_store.using_storage
 def generate(body: FormState):
     try:
         graph, seed = workflow.build_graph(workflow.load_template(), body.model_dump())
@@ -314,6 +319,7 @@ def job_detail(prompt_id: uuid.UUID):
 
 
 @app.post("/api/jobs/{prompt_id}/restore")
+@config_store.using_storage
 def restore_job(prompt_id: uuid.UUID):
     job = config_store.get_job(str(prompt_id))
     if job is None:

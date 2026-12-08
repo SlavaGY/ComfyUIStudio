@@ -131,6 +131,8 @@ async def _proxy_app(app_id: str, label: str, port, path: str, request: Request)
         for key, value in request.headers.items()
         if key.lower() not in _HOP_BY_HOP_REQUEST_HEADERS
     }
+    if app_id == "ieditor":
+        upstream_headers["x-studio-remote-proxy"] = "1"
     # Remote already authenticated the navigation. Keep the token out of
     # upstream request paths, which the app servers include in their logs.
     params = httpx.QueryParams(request.url.query).remove("token")
@@ -229,4 +231,6 @@ async def proxy_lm_studio(path: str, request: Request):
 
 @router.api_route("/apps/ieditor/{path:path}", methods=_PROXY_METHODS)
 async def proxy_ieditor(path: str, request: Request):
+    if path == "api/local-storage" or path.startswith("api/local-storage/"):
+        raise HTTPException(404, "Not Found")
     return await _proxy_app("ieditor", "IEditor", runtime.ieditor_port, path, request)

@@ -555,7 +555,7 @@ class SettingsPage(QWidget):
             self.running_label.setText(f"ComfyUI уже запущен на порту {port}")
         self._comfy_busy = running
         self._refresh_launch_btn()
-        self.settings_dialog.set_running_state(running)
+        self.settings_dialog.set_running_state(running, port)
 
     def set_rvc_running(self, running: bool, port=None, mode=None):
         """Полоса «Ultimate RVC запущен» (зелёная, с Открыть/Остановить)."""

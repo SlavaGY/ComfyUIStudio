@@ -49,6 +49,8 @@ from ...core.config import (
     guess_default_script,
     validate_portable_root,
 )
+from ...core.launch_profiles import PROFILES_KEY
+from .launch_profiles_box import LaunchProfilesBox
 
 
 class ComfyUISettingsPage(QWidget):
@@ -276,6 +278,12 @@ class ComfyUISettingsPage(QWidget):
         root.addWidget(env_box)
         root.addStretch(1)
 
+        self.launch_profiles = LaunchProfilesBox(
+            cfg, self._tr, self._launch_values, lambda: self.path_edit.text().strip(), self,
+        )
+        root.insertWidget(0, self.launch_profiles)
+        self.launch_profiles.load_values.connect(self._set_launch_values)
+        self.launch_profiles.changed.connect(self.changed)
         self._refresh_scripts()
 
     # -- Installation / scripts -----------------------------------------
@@ -375,6 +383,17 @@ class ComfyUISettingsPage(QWidget):
             }
         return result
 
+    def _launch_values(self):
+        return {"script": self.script_combo.currentText(), "launch_args": self.collect_launch_args()}
+
+    def _set_launch_values(self, values):
+        self.script_combo.setCurrentText(values["script"])
+        for key, widgets in self.arg_widgets.items():
+            saved = values["launch_args"].get(key, {})
+            widgets["check"].setChecked(bool(saved.get("enabled")))
+            if widgets["value"] is not None:
+                widgets["value"].setText(str(saved.get("value", "")))
+
     def collect(self) -> dict:
         """Всё, что нужно записать в cfg по данным этой страницы --
         AppSettingsDialog подмешивает это в общий cfg при автосохранении."""
@@ -396,11 +415,13 @@ class ComfyUISettingsPage(QWidget):
             },
             "launch_args": self.collect_launch_args(),
             "env_vars": self.collect_env_vars(),
+            PROFILES_KEY: self.launch_profiles.values(),
         }
 
     # -- блокировка полей, пока ComfyUI уже запущен ------------------------
 
     def set_editable(self, editable: bool) -> None:
+        self.launch_profiles.set_running(not editable)
         for w in (self.path_edit, self.browse_btn, self.script_combo, self.port_spin,
                   self.disable_auto_launch_check, self.sync_comfy_theme_check,
                   self.imagine_port_spin, self.imagine_dev_mode_check,
@@ -424,6 +445,7 @@ class ComfyUISettingsPage(QWidget):
         return self.loc.tr(text) if self.loc is not None else text
 
     def retranslate_ui(self):
+        self.launch_profiles.retranslate()
         self.install_box.setTitle(self._tr("Установка"))
         self.path_row_label.setText(self._tr("Папка ComfyUI_windows_portable:"))
         self.browse_btn.setText(self._tr("Обзор..."))

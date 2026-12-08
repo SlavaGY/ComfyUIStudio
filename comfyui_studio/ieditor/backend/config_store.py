@@ -11,8 +11,9 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import tzinfo
+from functools import wraps
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, ParamSpec, TypeVar
 
 from comfyui_studio import app_paths
 from comfyui_studio.jsonfile import (
@@ -30,6 +31,7 @@ from . import history_archive
 DATA_DIR = Path(os.environ.get("IEDITOR_DATA_DIR") or Path(app_paths.studio_data_dir()) / "ieditor")
 _lock = threading.Lock()
 _state_lock = threading.Lock()
+storage_use_lock = threading.RLock()
 log = logging.getLogger(__name__)
 
 
@@ -89,8 +91,18 @@ def save_state(state: dict[str, Any], revision: int) -> int:
 
 Job = history_archive.Job
 T = TypeVar("T")
+P = ParamSpec("P")
 _DATABASE_ERRORS = (OSError, sqlite3.Error)
 _SNAPSHOT_SECONDS = 60
+
+
+def using_storage(action: Callable[P, T]) -> Callable[P, T]:
+    """Keep admission and draft/source changes atomic with file maintenance."""
+    @wraps(action)
+    def run(*args: P.args, **kwargs: P.kwargs) -> T:
+        with storage_use_lock:
+            return action(*args, **kwargs)
+    return run
 
 
 @dataclass(frozen=True)
