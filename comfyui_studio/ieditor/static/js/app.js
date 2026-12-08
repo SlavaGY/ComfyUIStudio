@@ -4,14 +4,20 @@
   const $ = (id) => document.getElementById(id);
   const slots = [null, null];
   const uploads = [null, null];
-  const jobs = [];
+  const jobs = new Map(), activeJobs = new Set(), recentJobs = new Set(), jobDetails = new Set();
+  const dayPages = new Map();
+  const historyZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   const formFields = {steps: "steps", megapixels: "megapixels", cfg: "cfg", seed: "seed"};
   const formDefaults = {steps: 4, megapixels: 1, cfg: 1, seed: 0, sampler_name: "euler_ancestral", randomize_seed: true};
   let selected = null, online = null, submitting = false, restoring = false, reusingResult = false, saveTimer, toastTimer;
   let missingModels = null, checkingModels = false, modelSamplers = [formDefaults.sampler_name];
   let draftRevision = null, draftLoading = false, draftReadFailed = false;
   let draftDirty = false, draftWriteFailed = false, draftConflict = null, saveInFlight = null;
-  let historyView, historyHealth, historyLoading = false, historyLoadFailed = false;
+  let markDraftReady;
+  const draftReady = new Promise((resolve) => { markDraftReady = resolve; });
+  let historyView, historyHealth, recoveringHistory = false, calendarFailed = false, activeFailed = false;
+  let archivePage, archiveDays = [], archiveTotal = 0, historySearch = "", historyDate = "", historyFilterTimer;
+  let jobSelection = 0, directLoading = false, jobsPoll = null;
 
   async function api(path, options = {}) {
     const response = await fetch(path, { signal: AbortSignal.timeout(60000), ...options });
@@ -108,6 +114,7 @@
     }
     draftRevision = state.revision;
     renderSlot(0); renderSlot(1);
+    markDraftReady();
   }
   async function loadDraft() {
     if (draftLoading) return;
@@ -202,6 +209,23 @@
       else await upload(index, files[0]);
     } catch (error) { showError(error.message); }
   }
+  async function importStudioResult(request, index) {
+    if (restoring || reusingResult || uploads.some(Boolean)) throw new Error(t("Дождитесь загрузки текущего изображения."));
+    const controller = new AbortController();
+    uploads[index] = controller;
+    renderSlot(index);
+    try {
+      const result = await api("api/import-result", {method: "POST", ...jsonBody(request), signal: controller.signal});
+      if (uploads[index] !== controller) throw new Error(t("Импорт изображения прерван."));
+      slots[index] = result;
+      showError("");
+      saveForm();
+      void flushDraft();
+    } finally {
+      if (uploads[index] === controller) uploads[index] = null;
+      renderSlot(index);
+    }
+  }
   function wireUploads() {
     for (let index = 0; index < 2; index++) {
       $("file" + index).addEventListener("change", (event) => {
@@ -238,73 +262,195 @@
     }
   }
   function renderHistory() {
-    $("historyCount").textContent = jobs.length ? String(jobs.length) : "";
+    const ids = new Set(archivePage?.ids);
+    for (const page of dayPages.values()) for (const id of page.ids) ids.add(id);
+    if (!historySearch && !historyDate) for (const id of [...activeJobs, ...recentJobs]) ids.add(id);
+    const visible = Array.from(ids, (id) => jobs.get(id)).filter(Boolean);
+    const summaryCount = historyDate ? (archiveDays.find((row) => row.date === historyDate)?.count || 0) : archiveTotal;
+    const count = Math.max(visible.length, summaryCount);
+    $("historyCount").textContent = count ? String(count) : "";
+    $("historyEmpty").hidden = !archivePage?.loaded || archivePage.loading || Boolean(count);
+    $("historyMore").hidden = !(archivePage?.cursor || archivePage?.loading);
+    $("historyMore").disabled = Boolean(archivePage?.loading);
+    $("historyMore").textContent = t(archivePage?.loading ? "Загрузка истории…" : "Показать ещё");
     historyView ??= window.createEditorHistory($("history"), {
       statusLabel,
-      onSelect(job) { selected = job; renderResult(); renderHistory(); },
+      onSelect(job) {
+        selected = job; renderResult(); renderHistory();
+        void openStudioJob(job.prompt_id);
+      },
+      dayPage: (date) => dayPages.get(date),
+      openDay: (date, more) => { void loadDay(date, more); },
     });
-    historyView.render(jobs, selected);
+    historyView.render(visible, selected, new Date(), {days: archiveDays, dateFilter: historyDate});
   }
   function isFinished(job) {
     return ["done", "error", "cancelled"].includes(job.state);
   }
-  function mergeHistory(savedJobs) {
-    const byId = new Map(jobs.map((job) => [job.prompt_id, job]));
-    for (const saved of savedJobs) {
-      const incoming = {state: "pending", ...saved, ...saved.result};
-      const local = byId.get(incoming.prompt_id);
-      if (!local) byId.set(incoming.prompt_id, incoming);
-      else if (isFinished(incoming) && !isFinished(local)) Object.assign(local, incoming, {connectionError: false});
-      else Object.assign(local, {...incoming, ...local});
+  function mergeJob(saved, detail = false) {
+    const {result, ...metadata} = saved;
+    const id = metadata.prompt_id;
+    const existing = jobs.get(id);
+    if (!existing) jobs.set(id, {state: "pending", ...metadata, ...result});
+    else {
+      if (detail) Object.assign(existing, metadata);
+      if (result && (detail || !isFinished(existing))) Object.assign(existing, result, {connectionError: false});
     }
-    jobs.length = 0;
-    for (const job of byId.values()) jobs.push(job);
-    jobs.sort((a, b) => b.created_at - a.created_at || a.prompt_id.localeCompare(b.prompt_id));
-    const requested = new URLSearchParams(window.location.search).get("prompt_id");
-    selected ??= byId.get(requested) || jobs[0] || null;
-    renderResult(); renderHistory();
+    if (detail) jobDetails.add(id);
+    return jobs.get(id);
+  }
+  async function openStudioJob(id) {
+    const request = ++jobSelection;
+    directLoading = true;
+    try {
+      const job = jobDetails.has(id) ? jobs.get(id) : mergeJob(await api(`api/jobs/${encodeURIComponent(id)}`), true);
+      if (request !== jobSelection) return false;
+      selected = job;
+      if (!isFinished(job) || job.persistence_pending) activeJobs.add(id);
+      $("jobLinkError").hidden = true;
+      renderResult(); renderHistory();
+      return true;
+    } catch (error) {
+      if (request === jobSelection) {
+        $("jobLinkError").textContent = t("Не удалось открыть задание.");
+        $("jobLinkError").hidden = false;
+        directLoading = false;
+        chooseFirstJob(archivePage?.ids);
+      }
+      return false;
+    } finally { if (request === jobSelection) directLoading = false; }
+  }
+  function chooseFirstJob(ids) {
+    if (selected || directLoading || !ids?.size) return;
+    selected = jobs.get(ids.values().next().value);
+    renderResult();
+    if ($("jobLinkError").hidden) void openStudioJob(selected.prompt_id);
   }
   function renderHistoryNotice() {
     const messages = [];
-    if (historyLoadFailed || historyHealth?.status === "unreadable") messages.push(t("Не удалось прочитать или сохранить историю."));
+    const loadFailed = archivePage?.failed || calendarFailed || activeFailed;
+    if (loadFailed || historyHealth?.status === "unreadable") messages.push(t("Не удалось прочитать или сохранить историю."));
     if (historyHealth?.status === "corrupt") messages.push(t("Файл истории повреждён."));
     if (historyHealth?.status === "missing") messages.push(t("Файл истории не найден."));
     if (historyHealth?.stale && historyHealth.snapshot_at != null) {
       messages.push(t("Показана последняя доступная копия от {date}.", {date: new Date(historyHealth.snapshot_at * 1000).toLocaleString()}));
     }
-    if (historyHealth?.persistence_pending || jobs.some((job) => job.persistence_pending)) {
+    if (historyHealth?.persistence_pending || Array.from(activeJobs).some((id) => jobs.get(id)?.persistence_pending)) {
       messages.push(t("Задание принято, но ещё не сохранено в истории. При закрытии IEditor запись может потеряться."));
     }
     $("historyNotice").hidden = !messages.length;
     $("historyNoticeText").textContent = messages.join(" ");
-    $("retryHistory").hidden = !historyLoadFailed && (!historyHealth || historyHealth.status === "ok");
+    $("retryHistory").hidden = !loadFailed && (!historyHealth || historyHealth.status === "ok");
     $("recoverHistory").hidden = !historyHealth?.backup_available || !["missing", "corrupt"].includes(historyHealth.status);
-    $("retryHistory").disabled = $("recoverHistory").disabled = historyLoading;
+    $("retryHistory").disabled = $("recoverHistory").disabled = recoveringHistory || Boolean(archivePage?.loading);
   }
-  async function loadHistory(recover = false) {
-    if (historyLoading) return;
-    historyLoading = true;
+  function newHistoryPage() {
+    return {ids: new Set(), cursor: null, loaded: false, failed: false, loading: false};
+  }
+  function historyParams(date = "") {
+    const params = new URLSearchParams({tz: historyZone});
+    if (historySearch) params.set("q", historySearch);
+    if (date) params.set("date", date);
+    return params;
+  }
+  async function loadHistoryPage(page, date, isCurrent) {
+    if (page.loading || (page.loaded && !page.cursor)) return;
+    page.loading = true;
+    renderHistory(); renderHistoryNotice();
+    try {
+      const params = historyParams(date);
+      params.set("limit", "50");
+      if (page.cursor) params.set("cursor", page.cursor);
+      const saved = await api(`api/jobs/page?${params}`);
+      if (!isCurrent()) return;
+      historyHealth = saved.history;
+      for (const row of saved.jobs) {
+        mergeJob(row);
+        page.ids.add(row.prompt_id);
+      }
+      page.cursor = saved.next_cursor;
+      page.loaded = true;
+      page.failed = false;
+      chooseFirstJob(page.ids);
+      renderResult();
+    } catch (error) {
+      if (!isCurrent()) return;
+      historyHealth = error.detail?.history || historyHealth;
+      page.failed = true;
+    } finally { page.loading = false; if (isCurrent()) { renderHistory(); renderHistoryNotice(); } }
+  }
+  function loadDay(date, more) {
+    const page = dayPages.get(date) || newHistoryPage();
+    if (!more && page.loaded) return;
+    dayPages.set(date, page);
+    return loadHistoryPage(page, date, () => dayPages.get(date) === page);
+  }
+  function loadArchivePage() {
+    const page = archivePage;
+    return loadHistoryPage(page, historyDate, () => archivePage === page);
+  }
+  async function loadCalendar(page) {
+    try {
+      const result = await api(`api/jobs/calendar?${historyParams()}`);
+      if (archivePage === page) { archiveDays = result.days; archiveTotal = result.total; calendarFailed = false; }
+    } catch (error) { if (archivePage === page) calendarFailed = true; }
+    if (archivePage === page) { renderHistory(); renderHistoryNotice(); }
+  }
+  async function loadActiveJobs() {
+    try {
+      const result = await api("api/jobs/active");
+      for (const row of result.jobs) {
+        const job = mergeJob(row);
+        if (!isFinished(job) || job.persistence_pending) activeJobs.add(job.prompt_id);
+      }
+      activeFailed = false;
+      chooseFirstJob(activeJobs);
+    } catch (error) { activeFailed = true; }
+    renderHistory(); renderHistoryNotice();
+  }
+  function reloadArchive() {
+    archivePage = newHistoryPage();
+    archiveDays = [];
+    archiveTotal = 0;
+    calendarFailed = false;
+    dayPages.clear();
+    for (const id of jobs.keys()) {
+      if (id === selected?.prompt_id || activeJobs.has(id) || recentJobs.has(id)) continue;
+      jobs.delete(id); jobDetails.delete(id);
+    }
+    void loadArchivePage();
+    void loadCalendar(archivePage);
+  }
+  function applyHistoryFilters() {
+    clearTimeout(historyFilterTimer);
+    const search = $("historySearch").value.trim();
+    const date = $("historyDate").value;
+    if (search === historySearch && date === historyDate) return;
+    historySearch = search;
+    historyDate = date;
+    reloadArchive();
+  }
+  async function recoverHistory() {
+    if (recoveringHistory) return;
+    recoveringHistory = true;
     renderHistoryNotice();
     try {
-      const saved = await (recover ? api("api/jobs/recover", {method: "POST"}) : api("api/jobs"));
-      historyHealth = saved.history;
-      mergeHistory(saved.jobs);
-      historyLoadFailed = false;
-    } catch (error) {
-      historyHealth = error.detail?.history || historyHealth;
-      historyLoadFailed = true;
-    } finally { historyLoading = false; renderHistoryNotice(); }
+      const recovered = await api("api/jobs/recover", {method: "POST"});
+      historyHealth = recovered.history;
+      reloadArchive(); void loadActiveJobs();
+    } catch (error) { historyHealth = error.detail?.history || historyHealth; }
+    finally { recoveringHistory = false; renderHistoryNotice(); }
   }
   async function refreshHistoryHealth() {
     const diskWarning = historyHealth && (historyHealth.status !== "ok" || historyHealth.persistence_pending);
-    if (historyLoading || (!diskWarning && !jobs.some((job) => job.persistence_pending))) return;
+    if (archivePage?.loading || (!diskWarning && !Array.from(activeJobs).some((id) => jobs.get(id)?.persistence_pending))) return;
     try {
       const health = await api("api/jobs/health");
       const restored = historyHealth?.status !== "ok" && health.status === "ok";
       historyHealth = health;
-      if (!health.persistence_pending) for (const job of jobs) delete job.persistence_pending;
+      if (!health.persistence_pending) for (const job of jobs.values()) delete job.persistence_pending;
       renderHistoryNotice();
-      if (restored) void loadHistory();
+      if (restored) { reloadArchive(); void loadActiveJobs(); }
     } catch (error) { /* Keep the last known history warning until the connection returns. */ }
   }
   function renderGenerationInfo() {
@@ -318,7 +464,7 @@
       term.textContent = t(label); description.textContent = String(value);
       details.append(term, description);
     }
-    detail("Создано", new Date(job.created_at * 1000).toLocaleString());
+    if (job.created_at != null) detail("Создано", new Date(job.created_at * 1000).toLocaleString());
     if (job.completed_at) detail("Завершено", new Date(job.completed_at * 1000).toLocaleString());
     detail("Статус", statusLabel(job));
     detail("Исходных изображений", job.image_count);
@@ -406,20 +552,33 @@
       }
       $("downloadResult").href = job.images[0].url;
       $("downloadResult").download = job.images[0].filename || "IEditor.png";
-      $("resultSeed").textContent = `${t("Сид")}: ${job.seed}`;
+      $("resultSeed").textContent = job.seed == null ? "" : `${t("Сид")}: ${job.seed}`;
     }
     updateElapsed();
     if ($("infoDialog").open) renderGenerationInfo();
     updateButton();
   }
   function updateElapsed() {
-    if (selected) $("elapsed").textContent = t("Прошло {n} с", {n: Math.max(0, Math.floor((selected.completed_at || Date.now() / 1000) - selected.created_at))});
+    $("elapsed").textContent = selected?.created_at == null ? ""
+      : t("Прошло {n} с", {n: Math.max(0, Math.floor((selected.completed_at || Date.now() / 1000) - selected.created_at))});
   }
-  async function refreshJobs() {
+  async function pollActiveJobs() {
     let failed = false, changed = false, completed = null;
-    await Promise.all(jobs.filter((job) => !isFinished(job) || job.persistence_pending).map(async (job) => {
+    const ids = Array.from(activeJobs);
+    await Promise.all(Array.from({length: Math.ceil(ids.length / 100)}, async (_value, index) => {
+      const batch = ids.slice(index * 100, (index + 1) * 100);
+      let statuses = {};
       try {
-        const result = await api(`api/generate/${job.prompt_id}/status`);
+        ({statuses} = await api("api/jobs/status", {method: "POST", ...jsonBody({prompt_ids: batch})}));
+      } catch (error) { failed = true; }
+      for (const id of batch) {
+        const job = jobs.get(id), result = statuses[id];
+        if (!job) continue;
+        if (!result || result.state === "unavailable") {
+          if (!job.connectionError) changed = true;
+          job.connectionError = true; failed = true;
+          continue;
+        }
         if (job.connectionError) changed = true;
         job.connectionError = false;
         if (result.state === "unknown") {
@@ -427,15 +586,24 @@
           if (Date.now() - job.unknownSince > 20000) Object.assign(result, {state: "error", error: t("Задание больше не найдено в ComfyUI. Запустите обработку повторно.")});
         } else delete job.unknownSince;
         if (job.persistence_pending && !result.persistence_pending) delete job.persistence_pending;
+        if (isFinished(job) && !isFinished(result)) {
+          if (!job.persistence_pending) activeJobs.delete(id);
+          continue;
+        }
         if (Object.entries(result).some(([key, value]) => JSON.stringify(job[key]) !== JSON.stringify(value))) {
           if (job === selected && result.state === "done") completed = job;
           Object.assign(job, result); changed = true;
         }
-      } catch (error) { if (!job.connectionError) changed = true; job.connectionError = true; failed = true; }
+        if (isFinished(job) && !job.persistence_pending) activeJobs.delete(id);
+      }
     }));
     if (changed) { renderResult(completed === selected && completed !== null); renderHistory(); }
     renderHistoryNotice();
     return !failed;
+  }
+  function refreshJobs() {
+    jobsPoll ??= pollActiveJobs().finally(() => { jobsPoll = null; });
+    return jobsPoll;
   }
   function renderComfyStatus() {
     $("statusDot").className = "status-dot " + (online ? "alive" : "dead");
@@ -496,8 +664,10 @@
     if (!$("editForm").reportValidity()) return;
     submitting = true; updateButton(); showError("");
     try {
-      const job = await api("api/generate", {method: "POST", ...jsonBody(formData())});
-      job.state = "pending"; jobs.unshift(job); selected = job;
+      const job = mergeJob(await api("api/generate", {method: "POST", ...jsonBody(formData())}), true);
+      activeJobs.add(job.prompt_id); recentJobs.add(job.prompt_id);
+      jobSelection++; directLoading = false; selected = job;
+      $("jobLinkError").hidden = true;
       $("seed").value = String(job.seed); saveForm(); renderResult(); renderHistory();
       renderHistoryNotice();
       void refreshJobs();
@@ -516,10 +686,16 @@
     $("retryDraft").addEventListener("click", () => { void (draftRevision === null ? loadDraft() : flushDraft()); });
     $("keepDraft").addEventListener("click", () => resolveDraftConflict(true));
     $("useServerDraft").addEventListener("click", () => resolveDraftConflict(false));
-    $("retryHistory").addEventListener("click", () => { void loadHistory(); });
+    $("retryHistory").addEventListener("click", () => { reloadArchive(); void loadActiveJobs(); });
     $("recoverHistory").addEventListener("click", () => {
-      if (window.confirm(t("Восстановить историю из проверенной резервной копии?"))) void loadHistory(true);
+      if (window.confirm(t("Восстановить историю из проверенной резервной копии?"))) void recoverHistory();
     });
+    $("historySearch").addEventListener("input", () => {
+      clearTimeout(historyFilterTimer);
+      historyFilterTimer = setTimeout(applyHistoryFilters, 250);
+    });
+    $("historyDate").addEventListener("change", applyHistoryFilters);
+    $("historyMore").addEventListener("click", () => { void loadArchivePage(); });
     $("editForm").addEventListener("submit", generate);
     $("editForm").addEventListener("input", () => { saveForm(); updateButton(); });
     window.flushIEditorDraft = () => flushDraft(true);
@@ -569,9 +745,21 @@
       finally { reusingResult = false; updateButton(); }
     });
     renderSlot(0); renderSlot(1); renderResult(); renderHistory();
+    $("jobLinkError").hidden = true;
+    const transfers = window.createStudioResultReceiver({
+      ready: () => draftReady,
+      hasSource: () => Boolean(slots[0]),
+      accept: importStudioResult,
+      onError: (error) => showError(error.detail?.code?.startsWith("result_")
+        ? t("Не удалось импортировать выбранное изображение.") : error.message),
+    });
+    window.receiveStudioResult = transfers.receiveStudioResult;
     void loadDraft();
     void refreshModels();
-    void loadHistory();
+    const requested = new URLSearchParams(window.location.search).get("prompt_id");
+    if (!transfers.receiveLocation() && requested) void openStudioJob(requested);
+    reloadArchive();
+    void loadActiveJobs();
     void refreshStatus();
     await I18N.init();
     window.createBackgroundPoll(refreshStatus, 6000);
@@ -587,5 +775,6 @@
     renderSlot(0); renderSlot(1); renderResult(); renderHistory();
     renderComfyStatus(); renderModelWarning(); renderDraftStatus(); renderHistoryNotice();
   });
+  window.openStudioJob = openStudioJob;
   document.addEventListener("DOMContentLoaded", () => { void init().catch((error) => showError(error.message)); });
 })();

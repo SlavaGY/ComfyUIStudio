@@ -126,16 +126,21 @@ class ComfyClient:
     def get_queue_position(self, prompt_id: str):
         """(is_running, position_in_pending) -- грубая оценка того, где
         сейчас задание, если его ещё нет в /history."""
+        return self.get_queue_positions().get(prompt_id, (False, None))
+
+    def get_queue_positions(self) -> dict[str, tuple[bool, int]]:
+        """One queue snapshot for multiple IEditor status requests."""
         data = self._get("/queue")
         running = data.get("queue_running", [])
         pending = data.get("queue_pending", [])
+        positions: dict[str, tuple[bool, int]] = {}
+        for idx, item in enumerate(pending, start=1):
+            if len(item) > 1 and isinstance(item[1], str):
+                positions.setdefault(item[1], (False, idx))
         for item in running:
-            if len(item) > 1 and item[1] == prompt_id:
-                return True, 0
-        for idx, item in enumerate(pending):
-            if len(item) > 1 and item[1] == prompt_id:
-                return False, idx + 1
-        return False, None
+            if len(item) > 1 and isinstance(item[1], str):
+                positions[item[1]] = True, 0
+        return positions
 
     def interrupt(self) -> None:
         self._post("/interrupt", {})

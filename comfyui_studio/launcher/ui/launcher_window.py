@@ -58,6 +58,7 @@ from .lm_studio_controller import LmStudioController
 from .lm_studio_page import LmStudioPage
 from .queue_controller import QueueController
 from .remote_controller import RemoteController
+from .result_transfer_controller import ResultTransferController
 from .rvc_browser_page import RvcBrowserPage
 from .rvc_controller import FAILED as RVC_FAILED
 from .rvc_controller import RUNNING as RVC_RUNNING
@@ -211,6 +212,7 @@ class MainWindow(QMainWindow):
             self._get_running_port, discover_port=self.remote.monitored_comfy_port
         )
         self.queue = QueueController(self, self.open_workspace_job)
+        self.result_transfer = ResultTransferController(self)
         self.workspace.queue_requested.connect(self.queue.show)
         self.resource_monitor.stats_updated.connect(self._on_stats_updated)
         self.log_bridge.progress_chunk_received.connect(

@@ -152,6 +152,7 @@ function focusStudioJob(promptId) {
   if (plate) {
     plate.scrollIntoView({block: 'nearest'});
     if (plate.dataset.outputIndex !== undefined) plate.click();
+    else plate.dataset.focusWhenReady = '';
     return;
   }
   const pending = addPendingPlate();
@@ -177,7 +178,7 @@ function appendPlate(url, promptId, outputIndex) {
   img.src = url;
   img.alt = 'generated';
   plate.appendChild(img);
-  plate.addEventListener('click', () => openLightbox(url));
+  plate.addEventListener('click', () => openLightbox(plate));
   el('galleryGrid').appendChild(plate);
   return plate;
 }
@@ -954,7 +955,7 @@ function insertPlateBefore(referenceNode, url, promptId, outputIndex) {
   img.src = url;
   img.alt = 'generated';
   plate.appendChild(img);
-  plate.addEventListener('click', () => openLightbox(url));
+  plate.addEventListener('click', () => openLightbox(plate));
   referenceNode.parentNode.insertBefore(plate, referenceNode);
   window.studioRevealPreview?.(img);
   return plate;
@@ -962,7 +963,11 @@ function insertPlateBefore(referenceNode, url, promptId, outputIndex) {
 
 // ---------------------------------------------------------------- лайтбокс (просмотр в исходном разрешении)
 
-function openLightbox(url) {
+let selectedLightboxPlate = null;
+
+function openLightbox(plate) {
+  selectedLightboxPlate = plate;
+  window.setStudioResult?.('imagine', plate);
   const img = el('lightboxImg');
   // Сбрасываем инлайн-размеры от предыдущей картинки -- иначе на
   // мгновение (до onload) новая картинка отрисуется с размерами
@@ -974,7 +979,7 @@ function openLightbox(url) {
   el('lightboxZoom').value = 100;
   el('lightboxZoomValue').textContent = '100%';
   img.onload = () => setLightboxZoom(100);
-  img.src = url;
+  img.src = plate.querySelector('img').src;
   el('lightbox').hidden = false;
   el('lightboxViewport').scrollTo(0, 0);
   lightboxDrag.active = false;
@@ -983,6 +988,7 @@ function openLightbox(url) {
 }
 
 function closeLightbox() {
+  selectedLightboxPlate = null;
   el('lightbox').hidden = true;
   el('lightboxImg').src = '';
 }
@@ -1029,30 +1035,22 @@ function setLightboxZoom(percent) {
   viewport.scrollTop = (newHeight - viewport.clientHeight) / 2;
 }
 
-// Список URL всех ГОТОВЫХ изображений в текущем порядке DOM (плашки
-// "в процессе" не в счёт, листать по ним нечего) -- запрашивается
-// каждый раз заново, а не кэшируется, чтобы навигация всегда отражала
-// актуальное состояние галереи, даже если пока лайтбокс был открыт
-// подоспели новые изображения.
-function getGalleryImageUrls() {
-  return Array.from(document.querySelectorAll('#galleryGrid .plate:not(.plate--pending) img')).map((img) => img.getAttribute('src'));
+function getGalleryImagePlates() {
+  return [...document.querySelectorAll('#galleryGrid .plate[data-output-index]')];
 }
 
 function updateLightboxNavState() {
-  const urls = getGalleryImageUrls();
-  const multiple = urls.length > 1;
+  const multiple = getGalleryImagePlates().length > 1;
   el('lightboxPrev').disabled = !multiple;
   el('lightboxNext').disabled = !multiple;
 }
 
 function navigateLightbox(direction) {
-  const urls = getGalleryImageUrls();
-  if (urls.length < 2) return;
-  const currentUrl = el('lightboxImg').getAttribute('src');
-  const idx = urls.indexOf(currentUrl);
-  if (idx === -1) return;
-  const nextIdx = (idx + direction + urls.length) % urls.length; // с зацикливанием на концах
-  openLightbox(urls[nextIdx]);
+  const plates = getGalleryImagePlates();
+  if (plates.length < 2) return;
+  const index = plates.indexOf(selectedLightboxPlate);
+  if (index < 0) return;
+  openLightbox(plates[(index + direction + plates.length) % plates.length]);
 }
 
 // ================================================================

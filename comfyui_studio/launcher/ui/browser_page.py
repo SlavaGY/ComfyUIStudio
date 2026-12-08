@@ -183,6 +183,7 @@ class BrowserPage(QWidget):
         # контексте предыдущей/пустой страницы.
         self._page_ready = False
         self._pending_job = None
+        self._ready_scripts = []
 
     def _tr(self, text):
         return self.loc.tr(text) if self.loc is not None else text
@@ -273,6 +274,10 @@ class BrowserPage(QWidget):
         self.load_finished.emit(ok)
         if ok and self._pending_job is not None:
             self.open_job(self._pending_job)
+        if ok and self._page is not None:
+            scripts, self._ready_scripts = self._ready_scripts, []
+            for script in scripts:
+                self._page.runJavaScript(script)
 
     def _on_page_load_finished(self, page, ok):
         if page is self._page:
@@ -303,6 +308,12 @@ class BrowserPage(QWidget):
             return
         self._pending_job = None
         self._page.runJavaScript(f"window.openStudioJob?.({json.dumps(prompt_id)})")
+
+    def run_when_ready(self, script):
+        if self._page is not None and self._page_ready:
+            self._page.runJavaScript(script)
+        else:
+            self._ready_scripts.append(script)
 
     def flush_ieditor_draft(self, on_done=None):
         page = self._page
@@ -406,6 +417,7 @@ class BrowserPage(QWidget):
         self._port = None
         self._pending_port = None
         self._pending_job = None
+        self._ready_scripts.clear()
         self._allow_downloads = False
         self._retry_btn.hide()
         self._update_loading_text()

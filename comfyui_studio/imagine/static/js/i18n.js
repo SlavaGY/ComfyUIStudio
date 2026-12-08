@@ -152,6 +152,8 @@
     "Остановить": "Stop",
     "останавливается…": "stopping…",
     "Генерация остановлена": "Generation stopped",
+    "Открыть в IEditor": "Open in IEditor",
+    "Сохранить в PromptVault": "Save to PromptVault",
     "Останавливает то, что ComfyUI выполняет прямо сейчас (не только эту генерацию, если их несколько в очереди)": "Stops whatever ComfyUI is executing right now (not only this generation, if several are queued)",
     "запрашиваю список у ComfyUI…": "requesting the list from ComfyUI…",
     "от ComfyUI: {n} файлов LoRA": "from ComfyUI: {n} LoRA files",

@@ -14,6 +14,7 @@
   <script defer src="js/i18n.js"></script>
   <script defer src="js/history.js"></script>
   <script defer src="common/js/studio_motion.js"></script>
+  <script defer src="js/transfer.js"></script>
   <script defer src="js/app.js"></script>
 </head>
 <body>
@@ -84,6 +85,7 @@
     </section>
     <section class="results-panel" aria-labelledby="resultsTitle">
       <div class="section-head results-heading"><h2 id="resultsTitle" data-i18n="Результат">Результат</h2><span class="hint" id="jobInfo"></span></div>
+      <div class="notice" id="jobLinkError" role="alert" hidden></div>
       <div class="result-stage" id="resultStage" aria-live="polite">
         <button type="button" class="result-info-button" id="resultInfo" aria-label="Информация о генерации" data-i18n-title="Информация о генерации" title="Информация о генерации" hidden>?</button>
         <div class="result-empty" id="resultEmpty"><svg width="48" height="48" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3" stroke="currentColor"/><circle cx="8" cy="8" r="1.5" stroke="currentColor"/><path d="m3 17 6-6 5 5 3-3 4 4" stroke="currentColor"/></svg><p data-i18n="Здесь появится обработанное изображение">Здесь появится обработанное изображение</p><span class="hint" data-i18n="Добавьте исходник и напишите промпт слева">Добавьте исходник и напишите промпт слева</span></div>
@@ -93,12 +95,20 @@
       </div>
       <div class="result-actions" id="resultActions" hidden><button type="button" class="btn-ghost" id="reuseResult" data-i18n="Использовать как исходник">Использовать как исходник</button><a class="btn-primary" id="downloadResult" download data-i18n="Скачать">Скачать</a><span class="hint" id="resultSeed"></span></div>
       <div class="history-head"><h3 data-i18n="История обработок">История обработок</h3><span class="hint" id="historyCount"></span></div>
+      <div class="history-filters">
+        <label for="historySearch" data-i18n="Поиск по промпту">Поиск по промпту</label>
+        <input id="historySearch" type="search" maxlength="200" autocomplete="off">
+        <label for="historyDate" data-i18n="Дата обработки">Дата обработки</label>
+        <input id="historyDate" type="date">
+      </div>
+      <p class="hint" id="historyEmpty" data-i18n="Записи не найдены" hidden>Записи не найдены</p>
       <div class="notice" id="historyNotice" hidden>
         <div id="historyNoticeText" role="status"></div>
         <button type="button" class="btn-ghost" id="retryHistory" data-i18n="Повторить" hidden>Повторить</button>
         <button type="button" class="btn-ghost" id="recoverHistory" data-i18n="Восстановить историю" hidden>Восстановить историю</button>
       </div>
       <div class="job-history" id="history"></div>
+      <button type="button" class="btn-ghost history-more" id="historyMore" hidden></button>
     </section>
   </main>
   <dialog id="imageDialog"><button type="button" class="btn-ghost dialog-close" id="closeDialog" data-i18n="Закрыть">Закрыть</button><img id="largeImage" alt="Результат обработки"></dialog>
@@ -112,6 +122,14 @@
     <p id="restoreError" class="form-error" role="alert" hidden></p>
     <button type="button" class="btn-primary restore-inputs" id="restoreInputs" data-i18n="Перенести исходники и промпт в форму">Перенести исходники и промпт в форму</button>
     <p class="field-hint" data-i18n="Исходники сохраняются в архив на компьютере сервера. Папку можно выбрать в настройках Studio → ComfyUI. Одинаковые файлы сохраняются один раз.">Исходники сохраняются в архив на компьютере сервера. Папку можно выбрать в настройках Studio → ComfyUI. Одинаковые файлы сохраняются один раз.</p>
+  </dialog>
+  <dialog id="studioResultDialog" class="generation-dialog" aria-labelledby="studioResultTitle">
+    <h2 id="studioResultTitle" data-i18n="Добавить результат в IEditor">Добавить результат в IEditor</h2>
+    <form class="transfer-actions" method="dialog">
+      <button value="source" class="btn-primary" data-i18n="Заменить исходник">Заменить исходник</button>
+      <button value="reference" class="btn-ghost" id="studioResultReference" data-i18n="Добавить как референс">Добавить как референс</button>
+      <button value="cancel" class="btn-ghost" data-i18n="Отмена" autofocus>Отмена</button>
+    </form>
   </dialog>
   <div class="toast" id="toast" role="status" hidden></div>
 </body>

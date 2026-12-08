@@ -3,44 +3,66 @@
   "use strict";
   const locale = () => window.I18N.getLanguage() === "en" ? "en-US" : "ru-RU";
   const dayKey = (date) => `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+  const localDate = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 
-  function groupJobs(jobs, now = new Date()) {
+  function groupJobs(jobs, now = new Date(), days = [], dateFilter = "") {
     const root = [], folders = new Map();
+    if (dateFilter) return [...jobs].sort((a, b) => b.created_at - a.created_at);
     const language = locale();
     const monthLabel = new Intl.DateTimeFormat(language, {month: "long", year: "numeric"});
     const dateLabel = new Intl.DateTimeFormat(language, {day: "2-digit", month: "2-digit", year: "numeric"});
     const today = dayKey(now);
-    function folder(parent, key, label) {
+    function folder(parent, key, label, date = null) {
       if (!folders.has(key)) {
-        const entry = {key, label: label(), children: [], count: 0};
+        const entry = {key, label: label(), children: [], count: 0, date};
         folders.set(key, entry); parent.push(entry);
       }
-      const entry = folders.get(key);
-      entry.count++;
-      return entry.children;
+      return folders.get(key);
     }
-    for (const job of [...jobs].sort((a, b) => b.created_at - a.created_at)) {
-      const date = new Date(job.created_at * 1000);
-      if (!Number.isFinite(date.getTime())) {
-        folder(root, "undated", () => t("Без даты")).push(job);
-        continue;
-      }
-      const day = dayKey(date);
-      if (day === today) { root.push(job); continue; }
+    function getDateFolder(date) {
+      if (!date || !Number.isFinite(date.getTime())) return {day: folder(root, "undated", () => t("Без даты"), "undated")};
+      const key = dayKey(date);
+      if (key === today) return {};
+      let month;
       let parent = root;
       if (date.getFullYear() !== now.getFullYear() || date.getMonth() !== now.getMonth()) {
-        parent = folder(root, `month-${date.getFullYear()}-${date.getMonth()}`,
+        month = folder(root, `month-${date.getFullYear()}-${date.getMonth()}`,
           () => monthLabel.format(date));
+        parent = month.children;
       }
-      folder(parent, `day-${day}`, () => dateLabel.format(date)).push(job);
+      return {day: folder(parent, `day-${key}`, () => dateLabel.format(date), localDate(date)), month};
     }
+    for (const {date, count} of days) {
+      // Local midnight keeps calendar dates stable across time zone and DST boundaries.
+      const dateInBrowser = date === "undated" ? null : new Date(`${date}T00:00:00`);
+      const {day} = getDateFolder(dateInBrowser);
+      if (day) day.count = count;
+    }
+    for (const job of [...jobs].sort((a, b) => b.created_at - a.created_at)) {
+      const date = job.created_at == null ? null : new Date(job.created_at * 1000);
+      const {day} = getDateFolder(date);
+      if (day) { day.children.push(job); day.count = Math.max(day.count, day.children.length); }
+      else root.push(job);
+    }
+    for (const entry of root) {
+      if (!entry.children || entry.date) continue;
+      entry.count = entry.children.reduce((sum, day) => sum + day.count, 0);
+      entry.children.sort((a, b) => b.date.localeCompare(a.date));
+    }
+    function sortTime(entry) {
+      if (!entry.children) return entry.created_at ?? -Infinity;
+      const date = entry.date || entry.children[0]?.date;
+      return date && date !== "undated" ? new Date(`${date}T00:00:00`).getTime() / 1000 : -Infinity;
+    }
+    root.sort((a, b) => sortTime(b) - sortTime(a));
     return root;
   }
 
-  window.createEditorHistory = (root, {onSelect, statusLabel}) => {
+  window.createEditorHistory = (root, {onSelect, statusLabel, openDay, dayPage}) => {
     const views = new Map();
     const openFolders = new Set();
     let groups = [], selectedJob, timeLabel;
+    let previousDays, previousFilter, previousDay, previousLocale, previousJobs = [];
     function jobView(job, selected) {
       const key = job.prompt_id;
       let view = views.get(key);
@@ -73,8 +95,8 @@
         view.media.textContent = statusLabel(job);
       }
       if (url) view.media.className = "history-media";
-      const date = new Date(job.created_at * 1000);
-      const time = Number.isFinite(date.getTime()) ? timeLabel.format(date) : "—";
+      const date = job.created_at == null ? null : new Date(job.created_at * 1000);
+      const time = date && Number.isFinite(date.getTime()) ? timeLabel.format(date) : "—";
       view.caption.textContent = `${time} · ${job.image_count ?? 0} ${t("реф.")}`;
       return view.node;
     }
@@ -92,7 +114,10 @@
           node.open = openFolders.has(key);
           node.addEventListener("toggle", () => {
             if (views.get(key) !== view || node.open === openFolders.has(key)) return;
-            if (node.open) openFolders.add(key);
+            if (node.open) {
+              openFolders.add(key);
+              if (entry.date) openDay?.(entry.date);
+            }
             else openFolders.delete(key);
             renderVisible();
           });
@@ -100,6 +125,21 @@
         view.summary.textContent = `${entry.label} · ${entry.count}`;
         if (view.node.open) renderEntries(view.body, entry.children, selected, live);
         else if (view.body.children.length) view.body.replaceChildren();
+        if (entry.date && dayPage) {
+          const page = dayPage(entry.date);
+          if (view.node.open && !page) void Promise.resolve().then(() => {
+            if (view.node.open && !dayPage(entry.date)) openDay(entry.date);
+          });
+          if (!view.more) {
+            const button = document.createElement("button");
+            button.type = "button"; button.className = "btn-ghost history-more";
+            button.addEventListener("click", () => openDay(entry.date, true));
+            view.node.append(button); view.more = button;
+          }
+          view.more.hidden = !view.node.open || !(page?.cursor || page?.failed || page?.loading);
+          view.more.disabled = Boolean(page?.loading);
+          view.more.textContent = t(page?.loading ? "Загрузка истории…" : page?.failed ? "Повторить" : "Показать ещё");
+        }
         return view.node;
       });
       // Keep nodes attached and src untouched when order/content is unchanged.
@@ -114,10 +154,16 @@
       for (const key of views.keys()) if (!live.has(key)) views.delete(key);
     }
     return {
-      render(jobs, selected, now) {
-        groups = groupJobs(jobs, now);
+      render(jobs, selected, now = new Date(), {days, dateFilter} = {}) {
+        const day = dayKey(now), language = locale();
+        if (previousDays !== days || previousFilter !== dateFilter || previousDay !== day || previousLocale !== language
+          || previousJobs.length !== jobs.length || jobs.some((job, index) => previousJobs[index].job !== job || previousJobs[index].created !== job.created_at)) {
+          groups = groupJobs(jobs, now, days, dateFilter);
+          previousDays = days; previousFilter = dateFilter; previousDay = day; previousLocale = language;
+          previousJobs = jobs.map((job) => ({job, created: job.created_at}));
+        }
         selectedJob = selected;
-        timeLabel = new Intl.DateTimeFormat(locale(), {hour: "2-digit", minute: "2-digit"});
+        timeLabel = new Intl.DateTimeFormat(language, {hour: "2-digit", minute: "2-digit"});
         renderVisible();
       },
     };

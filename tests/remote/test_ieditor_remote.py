@@ -1,6 +1,8 @@
 """Paired-phone editing through the real Remote proxy and IEditor routes."""
 
 import json
+from contextlib import contextmanager
+from io import BytesIO
 from unittest.mock import Mock
 
 import httpx
@@ -9,8 +11,10 @@ from fastapi import FastAPI
 from fastapi.responses import Response
 from fastapi.testclient import TestClient
 
+from comfyui_studio import result_transfer
 from comfyui_studio.ieditor.backend import config_store
 from comfyui_studio.ieditor.backend import main as editor
+from comfyui_studio.job_index import JobIndex, server_id
 from comfyui_studio.launcher.core import remote_process
 from comfyui_studio.remote import __main__ as remote_cli
 from comfyui_studio.remote import app as remote_app
@@ -112,6 +116,30 @@ def test_mobile_home_and_registry_expose_editor_without_apk_changes(phone):
     assert listing[0]["id"] == "ieditor" and listing[0]["status"] == "running"
     assert listing[0]["path"] == "/apps/ieditor/" and listing[0]["startable"]
     assert 'href="/apps/ieditor/"' in client.get("/?token=" + token).text
+
+
+def test_result_import_through_the_authenticated_proxy(phone, monkeypatch, tmp_path):
+    client, token, _, comfy, _ = phone
+    index = JobIndex(tmp_path / "sources.db")
+    index.register(server_id("localhost", 8188), JOB, "imagine")
+    monkeypatch.setattr(result_transfer, "JobIndex", lambda: index)
+
+    @contextmanager
+    def fetch(result):
+        assert result.source == "imagine" and result.output_index == 0
+        yield BytesIO(PNG)
+
+    monkeypatch.setattr(editor, "fetch_result", fetch)
+    path = "/apps/ieditor/api/import-result"
+    payload = {"source": "imagine", "prompt_id": JOB, "output_index": 0}
+    assert client.post(path, json=payload).status_code == 401
+    assert client.get("/apps/ieditor/?token=" + token).status_code == 200
+    assert client.post(path, json={**payload, "source": "imagine_pony"}).status_code == 404
+    comfy.get_history.assert_not_called()
+    accepted = client.post(path, json=payload)
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["url"].startswith("api/image?")
+    assert next(config_store.sources_dir().iterdir()).read_bytes() == PNG
 
 
 @pytest.mark.parametrize("count", [1, 2])

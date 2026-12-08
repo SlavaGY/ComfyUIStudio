@@ -778,6 +778,9 @@ class MainWindow(QMainWindow):
 
         self._open_folder_path(folder, show_errors=False)
 
+    def open_import_folder(self, path: Path) -> bool:
+        return self._open_folder_path(str(path))
+
     def _open_folder_path(self, folder: str, *, show_errors: bool = True) -> bool:
         """Общая часть открытия папки — и для open_folder() (после
         выбора через диалог), и для _restore_last_folder() (при

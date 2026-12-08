@@ -19,10 +19,17 @@ function makeServer() {
     online: true,
     sent: [],
     saved: [],
+    requests: [],
     getModels: async () => config([]),
     getJobs: async () => ({jobs: []}),
+    getCalendar: async () => ({days: [], total: 0}),
+    getActive: async () => ({jobs: []}),
+    getJob: (id) => ({prompt_id: id}),
     getState() { return this.state; },
     async fetch(url, options = {}) {
+      this.requests.push([url, options]);
+      if (url.startsWith("api/jobs/page?")) return response(await this.getJobs(new URLSearchParams(url.split("?")[1])));
+      if (url.startsWith("api/jobs/calendar?")) return response(await this.getCalendar(new URLSearchParams(url.split("?")[1])));
       switch (url) {
         case "api/config": return response(await this.getModels());
         case "api/comfyui/status": return response({alive: this.online});
@@ -36,21 +43,26 @@ function makeServer() {
           this.state = {...draft, revision: draft.revision + 1};
           return response({revision: this.state.revision});
         }
-        case "api/jobs": return response(await this.getJobs());
         case "api/jobs/health": return response(this.historyHealth || {status: "ok"});
         case "api/jobs/recover": return response(await this.recoverJobs());
+        case "api/jobs/active": return response(await this.getActive());
+        case "api/jobs/status": {
+          const {prompt_ids} = JSON.parse(options.body);
+          return response({statuses: Object.fromEntries(prompt_ids.map((id) => [id, {state: "running"}]))});
+        }
         case "api/generate": {
           this.sent.push(JSON.parse(options.body));
           return response({prompt_id: "edited", seed: 42, created_at: Date.now() / 1000});
         }
-        case "api/generate/edited/status": return response({state: "running"});
-        default: throw new Error(`Unexpected request: ${url}`);
+        default:
+          if (url.startsWith("api/jobs/")) return response(await this.getJob(url.slice("api/jobs/".length)));
+          throw new Error(`Unexpected request: ${url}`);
       }
     },
   };
 }
 
-function startEditor(server) {
+function startEditor(server, search = "") {
   const elements = new Map(ids.map((id) => [id, {
     value: "", handlers: {}, attributes: {}, dataset: {}, classList: {toggle() {}},
     addEventListener(event, handler) { this.handlers[event] = handler; },
@@ -63,13 +75,19 @@ function startEditor(server) {
   }]));
   const get = (id) => elements.get(id);
   const listeners = new Map(), polls = new Map(), timeouts = new Map();
-  let visibleJobs = [], nextTimer = 0;
+  let visibleJobs = [], nextTimer = 0, historyOptions, historyViewOptions;
   const document = {getElementById: get, addEventListener: (event, fn) => listeners.set(event, fn)};
   const window = {
     addEventListener: (event, fn) => listeners.set(event, fn),
-    createEditorHistory: () => ({render(jobs) { visibleJobs = Array.from(jobs); }}),
+    createStudioResultReceiver: () => ({receiveLocation: () => false}),
+    createEditorHistory: (_root, options) => {
+      historyOptions = options;
+      return {render(jobs, _selected, _now, viewOptions) {
+        visibleJobs = Array.from(jobs); historyViewOptions = viewOptions;
+      }};
+    },
     createBackgroundPoll: (task, interval) => polls.set(interval, task),
-    location: {search: ""},
+    location: {search},
     confirm: () => true,
   };
   vm.runInNewContext(app, {
@@ -85,12 +103,13 @@ function startEditor(server) {
   return {
     get, polls, window,
     jobs: () => visibleJobs,
+    history: () => ({options: historyOptions, view: historyViewOptions}),
     submit: () => get("editForm").handlers.submit({preventDefault() {}}),
     edit(prompt) { get("prompt").value = prompt; get("editForm").handlers.input(); },
     hide() { document.hidden = true; listeners.get("visibilitychange")(); },
-    debounce() {
+    debounce(targetDelay = 400) {
       for (const [id, {task, delay}] of timeouts) {
-        if (delay === 400) { timeouts.delete(id); task(); }
+        if (delay === targetDelay) { timeouts.delete(id); task(); }
       }
       return tick();
     },
@@ -248,7 +267,9 @@ async function testHistoryRecovery() {
   server.getJobs = () => ({jobs: [], history: server.historyHealth});
   server.recoverJobs = () => {
     server.historyHealth = {status: "ok"};
-    return {jobs: [{prompt_id: "restored", created_at: 1700000000, result: {state: "cancelled"}}], history: server.historyHealth};
+    const restored = {jobs: [{prompt_id: "restored", created_at: 1700000000, result: {state: "cancelled"}}], history: server.historyHealth};
+    server.getJobs = () => restored;
+    return restored;
   };
   const editor = startEditor(server);
   await tick();
@@ -260,11 +281,63 @@ async function testHistoryRecovery() {
   assert.deepEqual(editor.jobs().map((job) => job.prompt_id), ["restored"]);
 }
 
+async function testArchivePaginationAndDirectLink() {
+  const server = makeServer();
+  const id = "00000000-0000-4000-8000-000000000001";
+  const older = {prompt_id: id, created_at: 1700000000, prompt: "Archived prompt", seed: 8,
+    result: {state: "done", images: [{url: "api/image?id=older", filename: "old.png"}]}};
+  const newest = {prompt_id: "latest", created_at: 1800000001, prompt: "Top preview", result: {state: "cancelled"}};
+  const ongoing = {prompt_id: "ongoing", created_at: 1800000002, prompt: "Queued edit"};
+  let releaseFirstPage;
+  const scheduledPage = new Promise((resolve) => { releaseFirstPage = resolve; });
+  server.getJob = (jobId) => jobId === id ? older : newest;
+  server.getActive = () => ({jobs: [ongoing]});
+  server.getCalendar = (params) => ({days: [{date: "2023-11-15", count: 53}], total: params.get("q") ? 1 : 53});
+  server.getJobs = (params) => {
+    if (params.get("date") === "2023-11-15" || params.get("q")) return {jobs: [older], next_cursor: null};
+    if (params.get("cursor") === "next") return {jobs: [newest, older], next_cursor: null};
+    return scheduledPage;
+  };
+  const editor = startEditor(server, `?prompt_id=${id}`);
+  await tick();
+  assert.equal(editor.get("resultImage").src, "api/image?id=older", "direct link opens before first page arrives");
+  assert.match(server.requests.find(([url]) => url.startsWith("api/jobs/page"))[0], /limit=50/);
+  assert.equal(server.requests.some(([url]) => url === "api/jobs"), false);
+  releaseFirstPage({jobs: [newest], next_cursor: "next"});
+  await tick();
+  assert.equal(editor.get("historyMore").hidden, false);
+  assert.equal(editor.history().view.days[0].count, 53);
+  editor.get("historyMore").handlers.click();
+  await tick();
+  assert.equal(editor.jobs().filter((job) => job.prompt_id === "latest").length, 1);
+  assert.equal(editor.get("historyMore").hidden, true);
+  assert.equal(editor.get("resultImage").src, "api/image?id=older");
+
+  editor.history().options.openDay("2023-11-15");
+  await tick();
+  assert.equal(server.requests.some(([url]) => url.includes("date=2023-11-15")), true);
+  await editor.polls.get(2000)();
+  const batch = server.requests.find(([url]) => url === "api/jobs/status");
+  assert.deepEqual(JSON.parse(batch[1].body), {prompt_ids: ["ongoing"]});
+
+  editor.get("historySearch").value = "Archived prompt";
+  editor.get("historySearch").handlers.input();
+  await editor.debounce(250);
+  assert.equal(server.requests.some(([url]) => url.includes("q=Archived+prompt")), true);
+  assert.deepEqual(editor.jobs().map((job) => job.prompt_id), [id]);
+  editor.get("historyDate").value = "2023-11-15";
+  editor.get("historyDate").handlers.change();
+  await tick();
+  assert.equal(server.requests.some(([url]) => url.includes("date=2023-11-15") && url.includes("q=Archived+prompt")), true);
+  assert.equal(await editor.window.openStudioJob(id), true);
+}
+
 async function test() {
   await testModelReadiness();
   await testDelayedModelsAndHistory();
   await testFailedStartupReads();
   await testConcurrentSessions();
   await testHistoryRecovery();
+  await testArchivePaginationAndDirectLink();
 }
 test().catch((error) => { console.error(error); process.exitCode = 1; });

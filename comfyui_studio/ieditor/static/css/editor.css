@@ -59,6 +59,10 @@ button:disabled { opacity: .5; cursor: default; }
 #resultSeed { margin-left: auto; font-family: var(--font-mono); overflow-wrap: anywhere; }
 .history-head { display: flex; align-items: center; gap: 12px; margin: 26px 0 12px; }
 .history-head h3 { font-size: 13px; font-weight: 500; margin: 0; }
+.history-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; font-size: 12px; }
+.history-filters input { font: inherit; color: var(--text); background: var(--bg-input); border: 1px solid var(--border); border-radius: var(--radius); padding: 6px 8px; }
+.history-filters input[type="search"] { flex: 1 1 10rem; min-width: 0; }
+.history-more { margin-top: 8px; }
 .job-history { display: grid; grid-template-columns: repeat(auto-fill, minmax(105px, 1fr)); gap: 10px; }
 .history-item { position: relative; text-align: left; min-height: 122px; min-width: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-panel); color: var(--text-muted); padding: 0; overflow: hidden; cursor: pointer; }
 .history-item.selected { border-color: var(--accent); }
@@ -73,6 +77,7 @@ button:disabled { opacity: .5; cursor: default; }
 .result-info-button:hover { background: var(--bg-raised); color: var(--text); }
 .generation-dialog { width: min(640px, calc(100vw - 32px)); padding: 24px; }
 .generation-dialog h2 { font-size: 20px; margin: 0 0 20px; }
+.transfer-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .generation-dialog h3 { font-size: 14px; margin: 22px 0 10px; }
 .generation-details { display: grid; grid-template-columns: minmax(100px, 1fr) minmax(0, 2fr); gap: 8px 16px; font-size: 12px; }
 .generation-details dt { color: var(--text-muted); }

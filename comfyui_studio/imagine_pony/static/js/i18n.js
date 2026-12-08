@@ -31,6 +31,8 @@
     "Выбрать": "Pick",
     "Выгрузить модели из RAM/VRAM": "Unload models from RAM/VRAM",
     "Генерация остановлена": "Generation stopped",
+    "Открыть в IEditor": "Open in IEditor",
+    "Сохранить в PromptVault": "Save to PromptVault",
     "Дополнительно:": "Extra:",
     "Если «от» и «до» разные, число шагов выбирается случайно в этом диапазоне при каждой генерации.": "If \"from\" and \"to\" differ, the step count is picked randomly in that range on every generation.",
     "Загрузка…": "Loading…",
