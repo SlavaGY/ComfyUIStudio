@@ -923,13 +923,13 @@ async function pollGeneration(promptId, pendingPlate) {
       pendingPlate.remove();
       finishGeneration();
       return;
-    } else if (data.state === 'error') {
+    } else if (data.state === 'error' || data.state === 'cancelled') {
       pendingPlate.remove();
       // Пользователь сам остановил именно эту генерацию (см.
       // interruptGeneration выше) -- честно показываем это отдельно от
       // настоящей ошибки выполнения, обычным info-баннером, а не
       // тревожным error-баннером.
-      if (pendingPlate.dataset.userStopped) {
+      if (pendingPlate.dataset.userStopped || data.state === 'cancelled') {
         showInfo(t('Генерация остановлена'));
       } else {
         showError(t('ComfyUI сообщил об ошибке выполнения'));

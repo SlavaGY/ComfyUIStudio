@@ -29,7 +29,7 @@ from comfyui_studio.web_common import (
     static_dir,
 )
 from comfyui_studio.web_common.image_stream import stream_image
-from comfyui_studio.web_common.queue_actions import cancel_pending_job
+from comfyui_studio.web_common.queue_actions import cancel_pending_job, was_cancelled
 
 from . import config_store, workflow
 
@@ -347,6 +347,8 @@ def recent_generations(limit: int = 20):
 @app.get("/api/generate/{prompt_id}/status")
 def generation_status(prompt_id: str):
     client = get_client()
+    if was_cancelled(client, prompt_id, JOB_SOURCE):
+        return {"state": "cancelled", "images": []}
     try:
         entry = client.get_history(prompt_id)
     except ComfyUIError as exc:

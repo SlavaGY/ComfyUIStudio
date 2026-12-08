@@ -5,7 +5,7 @@ from fastapi import HTTPException
 
 from comfyui_studio.imagine.backend.comfy_client import ComfyClient
 from comfyui_studio.job_index import JobIndex, server_id
-from comfyui_studio.web_common.queue_actions import cancel_pending_job
+from comfyui_studio.web_common.queue_actions import cancel_pending_job, was_cancelled
 
 
 def test_job_ownership_survives_reopen_and_is_scoped_to_server(tmp_path):
@@ -39,6 +39,8 @@ def test_cancel_only_deletes_a_pending_job_owned_by_the_tool(tmp_path, monkeypat
         cancel_pending_job(client, "editor-job", "imagine")
     assert cancel_pending_job(client, "imagine-job", "imagine") == {"state": "cancelled"}
     client._post.assert_called_once_with("/queue", {"delete": ["imagine-job"]})
+    assert was_cancelled(client, "imagine-job", "imagine")
+    assert not was_cancelled(client, "imagine-job", "ieditor")
 
 
 def test_cancel_refuses_running_job_and_detects_a_race(monkeypatch, tmp_path):
