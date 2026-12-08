@@ -8,7 +8,9 @@ import os
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
+from subprocess import SubprocessError
 
+import psutil
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
@@ -87,7 +89,7 @@ class ShutdownPlan:
 def _stop_for_shutdown(stop, label):
     try:
         return stop() is not False
-    except Exception:  # noqa: BLE001 — keep reporting and attempting independent stops
+    except (OSError, RuntimeError, SubprocessError, ValueError, psutil.Error):
         log.exception("Failed to stop %s", label)
         return False
 

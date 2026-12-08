@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from subprocess import SubprocessError
+
+import psutil
 from PySide6.QtCore import QObject, Signal
 
 from ..core.comfy_process import ComfyProcess
@@ -345,7 +348,7 @@ class LaunchController(QObject):
             try:
                 result = process.stop()
                 complete = (result is not False and not process.is_running()) and complete
-            except Exception:  # noqa: BLE001 — process failures must allow the other stops to finish
+            except (OSError, RuntimeError, SubprocessError, psutil.Error):
                 log.exception("Failed to stop %s", mode)
                 complete = False
         if include_shared:
