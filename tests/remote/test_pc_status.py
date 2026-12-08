@@ -9,11 +9,11 @@ PUBLISH = "/api/v1/remote/internal/pc-status"
 READ = "/api/v1/remote/pc-status"
 
 
-def test_pc_status_is_private_and_expires(monkeypatch):
+def test_pc_status_is_private_and_expires(monkeypatch, client_from):
     monkeypatch.setattr(pc_status, "_latest", None)
     monkeypatch.setenv(TELEMETRY_KEY_ENV, "test-launcher-key")
-    client = TestClient(app, client=("127.0.0.1", 50000))
-    phone = TestClient(app, client=("192.0.2.20", 50000))
+    client = client_from(app, "127.0.0.1")
+    phone = client_from(app, "192.0.2.20")
     device, token = create_device("Telemetria")
     paired = {"Authorization": f"Bearer {token}"}
     snapshot = {
