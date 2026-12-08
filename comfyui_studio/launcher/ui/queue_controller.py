@@ -43,25 +43,25 @@ class QueueController:
         if source not in {IEDITOR, IMAGINE, IMAGINE_PONY} or self._request.is_busy():
             return
         snapshot = self.monitor.queue_snapshot
-        if snapshot.port != port or not snapshot.connected or not any(
-            item.prompt_id == prompt_id and item.source == source and item.state == "pending"
-            for item in snapshot.items
-        ):
+        item = next((item for item in snapshot.items if item.prompt_id == prompt_id and item.source == source), None)
+        if snapshot.port != port or item is None or not snapshot.can_cancel(item):
             self.panel.set_error("Задание уже вышло из очереди.")
             return
+        route = f"/api/generate/{prompt_id}/cancel-{item.state}"
 
         def cancel():
             app_port = active_port(source)
             if app_port is None:
                 return None
-            return call_local_api(app_port, "POST", f"/api/generate/{prompt_id}/cancel-pending")
+            return call_local_api(app_port, "POST", route)
 
         def complete(result, error):
             self.panel.set_busy(False)
-            if error is not None or not result or result.get("state") != "cancelled":
-                self.panel.set_error("Не удалось убрать задание из очереди. Проверьте его состояние.")
+            if error is not None or not result or result.get("state") not in {"cancelled", "interrupting"}:
+                self.panel.set_error("Не удалось отменить задание. Проверьте его состояние.")
                 return
-            self.monitor.note_queue_cancellation(port, prompt_id)
+            if result["state"] == "cancelled":
+                self.monitor.note_queue_cancellation(port, prompt_id)
 
         self.panel.set_busy(True)
         self._request.run(cancel, complete)

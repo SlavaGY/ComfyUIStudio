@@ -104,7 +104,10 @@ class ResourceMonitor(HardwareMixin, WebSocketMixin, EtaMixin, ResourceMonitorBa
         history_ids = self._api.get_history_ids(port=port)
         active = queue_state.running_ids.union(queue_state.pending_ids)
         sources = self._job_index.sources(server_id("127.0.0.1", port), active)
-        departed = [item for item in previous if item.prompt_id not in active][:10]
+        addressed_cancel = previous.addressed_cancel if previous.connected else None
+        if addressed_cancel is None and queue_state.running_ids.intersection(sources):
+            addressed_cancel = self._api.supports_addressed_cancel(port)
+        departed = [item for item in previous.items if item.prompt_id not in active][:10]
         terminal = {}
         for item in departed:
             if item.state in {"running", "pending", "unknown"}:
@@ -112,13 +115,13 @@ class ResourceMonitor(HardwareMixin, WebSocketMixin, EtaMixin, ResourceMonitorBa
                     self._api.get_history_state(item.prompt_id, port=port)
                     if history_ids is not None and item.prompt_id in history_ids else "unknown"
                 )
-        return queue_state, history_ids, sources, departed, terminal
+        return queue_state, history_ids, sources, departed, terminal, addressed_cancel
 
     def note_queue_cancellation(self, port, prompt_id):
         if self.queue_snapshot.port == port:
             self._cancelled_queue_ids.add(prompt_id)
 
-    def _publish_queue_details(self, port, queue, sources, departed, terminal):
+    def _publish_queue_details(self, port, queue, sources, departed, terminal, addressed_cancel):
         items = []
         seconds_per_step = self._avg_sec_per_step
         for prompt_id in sorted(queue.running_ids):
@@ -140,7 +143,7 @@ class ResourceMonitor(HardwareMixin, WebSocketMixin, EtaMixin, ResourceMonitorBa
             )
             items.append(QueueItem(item.prompt_id, item.source, state))
         self._cancelled_queue_ids.intersection_update(item.prompt_id for item in items if item.state == "pending")
-        self.queue_snapshot = QueueSnapshot(port, datetime.now().astimezone(), True, tuple(items))
+        self.queue_snapshot = QueueSnapshot(port, datetime.now().astimezone(), True, tuple(items), addressed_cancel)
         self.queue_updated.emit(self.queue_snapshot)
 
 
@@ -273,7 +276,7 @@ class ResourceMonitor(HardwareMixin, WebSocketMixin, EtaMixin, ResourceMonitorBa
 
         if managed_port:
             self._ensure_ws_client(port)
-        previous = self.queue_snapshot.items
+        previous = self.queue_snapshot
         started = self._fetch.run(
             lambda: self._fetch_queue_snapshot(port, previous),
             lambda result, error: self._on_queue_snapshot(stats, port, result, error),
@@ -299,11 +302,11 @@ class ResourceMonitor(HardwareMixin, WebSocketMixin, EtaMixin, ResourceMonitorBa
             # ответ устарел; следующий тик сам сбросит/перестроит сессию.
             return
         if result is not None:
-            queue_state, history_ids, sources, departed, terminal = result
+            queue_state, history_ids, sources, departed, terminal, addressed_cancel = result
             if not managed_port:
                 self._ensure_ws_client(port)
             self._apply_queue_snapshot(stats, queue_state, history_ids)
-            self._publish_queue_details(port, queue_state, sources, departed, terminal)
+            self._publish_queue_details(port, queue_state, sources, departed, terminal, addressed_cancel)
         else:
             if self.queue_snapshot.connected:
                 self.queue_snapshot = replace(self.queue_snapshot, connected=False)

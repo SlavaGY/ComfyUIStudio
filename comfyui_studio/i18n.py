@@ -124,6 +124,8 @@ TRANSLATIONS = {
         "Не удалось открыть сохранённую запись в PromptVault.": "Could not open the saved entry in PromptVault.",
         "Не удалось открыть IEditor.": "Could not open IEditor.",
         "Убрать из очереди": "Remove from queue",
+        "Отменить задание": "Cancel job",
+        "Не удалось отменить задание. Проверьте его состояние.": "Could not cancel the job. Check its state.",
         "Заданий в очереди нет.": "The queue is empty.",
         "Связь с ComfyUI прервана. Последнее обновление в {}.": "Connection to ComfyUI lost. Last updated at {}.",
         "Нет связи с ComfyUI.": "ComfyUI is disconnected.",
@@ -132,7 +134,6 @@ TRANSLATIONS = {
         "Неизвестный статус": "Unknown status",
         "Не удалось открыть инструмент для этого задания.": "Could not open the tool for this job.",
         "Задание уже вышло из очереди.": "This job has left the queue.",
-        "Не удалось убрать задание из очереди. Проверьте его состояние.": "Could not remove the job. Check its status.",
         "Язык интерфейса:": "Language:",
         "Синхронизировать тему ComfyUI с темой приложения (ближайший встроенный вариант)": (
             "Sync ComfyUI's own theme with the app theme (closest built-in match)"

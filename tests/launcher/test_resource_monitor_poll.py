@@ -80,6 +80,7 @@ class FakeAPI:
     def __init__(self):
         self.queue = None
         self.history_ids = None
+        self.addressed_cancel = False
 
     def get_queue(self, port=None, timeout=None):
         return self.queue
@@ -89,6 +90,9 @@ class FakeAPI:
 
     def get_history_state(self, prompt_id, port=None, timeout=None):
         return "done" if self.history_ids and prompt_id in self.history_ids else "unknown"
+
+    def supports_addressed_cancel(self, port=None):
+        return self.addressed_cancel
 
 
 def _queue(running_ids=(), pending=0, step_totals=None):
@@ -168,6 +172,26 @@ def test_queue_details_merge_owners_positions_and_connection_state(h, tmp_path):
     h.api.queue = QueueState(1, 1, {"direct"}, {}, ("unregistered",))
     h.poll()
     assert h.monitor.queue_snapshot.items[-1].state == "cancelled"
+
+
+def test_running_cancel_requires_an_owned_job_and_server_support(h, tmp_path):
+    from comfyui_studio.job_index import JobIndex
+
+    h.port = 8188
+    h.monitor._job_index = JobIndex(tmp_path / "jobs.db")
+    h.monitor._job_index.register("127.0.0.1:8188", "editor", "ieditor")
+    h.api.queue = QueueState(2, 0, {"direct", "editor"}, {})
+    h.poll()
+    snapshot = h.monitor.queue_snapshot
+    assert not any(snapshot.can_cancel(item) for item in snapshot.items)
+
+    h.api.queue = None
+    h.poll()
+    h.api.addressed_cancel = True
+    h.api.queue = QueueState(2, 0, {"direct", "editor"}, {})
+    h.poll()
+    snapshot = h.monitor.queue_snapshot
+    assert [item.prompt_id for item in snapshot.items if snapshot.can_cancel(item)] == ["editor"]
 
 
 def test_poll_emits_exactly_once_per_call(h):

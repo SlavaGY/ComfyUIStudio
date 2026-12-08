@@ -20,3 +20,9 @@ class QueueSnapshot:
     last_updated: datetime | None = None
     connected: bool = False
     items: tuple[QueueItem, ...] = ()
+    addressed_cancel: bool | None = None
+
+    def can_cancel(self, item: QueueItem) -> bool:
+        return self.connected and item.source is not None and (
+            item.state == "pending" or (item.state == "running" and self.addressed_cancel is True)
+        )

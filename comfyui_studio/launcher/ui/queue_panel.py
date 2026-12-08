@@ -105,9 +105,12 @@ class QueuePanel(QDialog):
         job = self.selected_job()
         owned = bool(job and job.source)
         self.open_button.setEnabled(owned)
-        self.cancel_button.setEnabled(
-            bool(owned and job and job.state == "pending" and self._snapshot.connected and not self._busy)
-        )
+        self.cancel_button.setText(self.tr_text(
+            "Отменить задание" if job and job.state == "running" else "Убрать из очереди"
+        ))
+        can_cancel = bool(job and self._snapshot.can_cancel(job))
+        self.cancel_button.setVisible(can_cancel)
+        self.cancel_button.setEnabled(can_cancel and not self._busy)
 
     def update_snapshot(self, snapshot):
         selected = self.selected_job()

@@ -5,7 +5,11 @@ from fastapi import HTTPException
 
 from comfyui_studio.imagine.backend.comfy_client import ComfyClient
 from comfyui_studio.job_index import JobIndex, server_id
-from comfyui_studio.web_common.queue_actions import cancel_pending_job, was_cancelled
+from comfyui_studio.web_common.queue_actions import (
+    cancel_pending_job,
+    cancel_running_job,
+    was_cancelled,
+)
 
 
 def test_job_ownership_survives_reopen_and_is_scoped_to_server(tmp_path):
@@ -59,3 +63,24 @@ def test_cancel_refuses_running_job_and_detects_a_race(monkeypatch, tmp_path):
     with pytest.raises(HTTPException, match="409"):
         cancel_pending_job(client, "job", "imagine")
     client._post.assert_called_once_with("/queue", {"delete": ["job"]})
+
+
+def test_running_cancellation_only_uses_the_addressed_api(tmp_path, monkeypatch):
+    from comfyui_studio.errors import ComfyUIError
+
+    index = JobIndex(tmp_path / "sources.sqlite3")
+    index.register(server_id("localhost", 8188), "owned", "imagine")
+    monkeypatch.setattr("comfyui_studio.web_common.queue_actions.JobIndex", lambda: index)
+    client = ComfyClient("localhost", 8188)
+    client._get = Mock(return_value={"queue_running": [[1, "owned"], [2, "foreign"]], "queue_pending": []})
+    client._post = Mock(return_value={"cancelled": True})
+
+    with pytest.raises(HTTPException, match="404"):
+        cancel_running_job(client, "foreign", "imagine")
+    assert cancel_running_job(client, "owned", "imagine") == {"state": "interrupting"}
+    client._post.assert_called_once_with("/api/jobs/owned/cancel", {})
+
+    client._post = Mock(side_effect=ComfyUIError("HTTP 404"))
+    with pytest.raises(HTTPException, match="502"):
+        cancel_running_job(client, "owned", "imagine")
+    client._post.assert_called_once_with("/api/jobs/owned/cancel", {})

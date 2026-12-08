@@ -37,7 +37,12 @@ from comfyui_studio.web_common import (
     static_dir,
 )
 from comfyui_studio.web_common.image_stream import stream_image
-from comfyui_studio.web_common.queue_actions import cancel_pending_job, was_cancelled
+from comfyui_studio.web_common.queue_actions import (
+    cancel_pending_job,
+    cancel_running_job,
+    interrupted,
+    was_cancelled,
+)
 
 from . import config_store, launcher, lora_scan, progress_forwarder, promptgen, workflow
 from .comfy_client import ComfyClient, ComfyUIError
@@ -485,6 +490,8 @@ def generation_status(prompt_id: str):
     if entry is not None:
         images = workflow.find_output_images(entry)
         status = entry.get("status", {})
+        if interrupted(status):
+            return {"state": "cancelled", "images": []}
         return {
             "state": "done" if images else ("error" if status.get("completed") is False else "done"),
             "images": [
@@ -525,6 +532,11 @@ def interrupt(prompt_id: str):
 @app.post("/api/generate/{prompt_id}/cancel-pending")
 def cancel_pending(prompt_id: uuid.UUID):
     return cancel_pending_job(get_client(), str(prompt_id), JOB_SOURCE)
+
+
+@app.post("/api/generate/{prompt_id}/cancel-running")
+def cancel_running(prompt_id: uuid.UUID):
+    return cancel_running_job(get_client(), str(prompt_id), JOB_SOURCE)
 
 
 @app.get("/api/image")

@@ -153,6 +153,14 @@ class ComfyClient:
         running, position = self.get_queue_position(prompt_id)
         return not running and position is None and self.get_history(prompt_id) is None
 
+    def cancel_running(self, prompt_id: str) -> bool:
+        running, _position = self.get_queue_position(prompt_id)
+        if not running:
+            return False
+        path = urllib.parse.quote(prompt_id, safe="")
+        response = self._post(f"/api/jobs/{path}/cancel", {})
+        return isinstance(response, dict) and response.get("cancelled") is True
+
     def free_memory(self, unload_models: bool = True, free_memory: bool = True) -> None:
         """POST /free -- штатный эндпоинт ComfyUI для выгрузки моделей
         из VRAM/RAM без перезапуска сервера."""

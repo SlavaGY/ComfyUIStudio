@@ -37,7 +37,7 @@ from comfyui_studio.web_common import (
     static_dir,
 )
 from comfyui_studio.web_common.image_stream import stream_image
-from comfyui_studio.web_common.queue_actions import cancel_pending_job
+from comfyui_studio.web_common.queue_actions import cancel_pending_job, cancel_running_job
 
 from . import config_store, history_archive, source_store, workflow
 from .storage_routes import router as storage_router
@@ -508,6 +508,17 @@ def cancel_pending(prompt_id: uuid.UUID):
     cancel_pending_job(get_client(), target, "ieditor")
     result = {"state": "cancelled", "images": [], "completed_at": time.time()}
     return config_store.save_result(target, result)
+
+
+@app.post("/api/generate/{prompt_id}/cancel-running")
+def cancel_running(prompt_id: uuid.UUID):
+    target = str(prompt_id)
+    job = config_store.get_job(target)
+    if job is None:
+        raise HTTPException(404, "Задание IEditor не найдено.")
+    if job.get("result"):
+        raise HTTPException(409, "Задание уже завершено.")
+    return cancel_running_job(get_client(), target, "ieditor")
 
 
 @app.get("/api/image")

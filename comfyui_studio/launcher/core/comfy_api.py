@@ -196,6 +196,22 @@ class ComfyAPIClient:
             return None
         return QueueState(**raw)
 
+    def supports_addressed_cancel(self, port=None) -> bool:
+        p = self._resolve_port(port)
+        if p is None:
+            return False
+        url = f"http://127.0.0.1:{p}/api/jobs/00000000-0000-4000-8000-000000000000/cancel"
+        request = urllib.request.Request(url, method="OPTIONS")
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                methods = response.headers.get("Allow", "")
+        except urllib.error.HTTPError as error:
+            with error:
+                methods = error.headers.get("Allow", "") if error.code == 405 and error.headers else ""
+        except (OSError, ValueError):
+            return False
+        return "POST" in {method.strip() for method in methods.split(",")}
+
     def get_history_ids(self, port=None, timeout=None):
         """set() id всех завершённых заданий, или None. Отдельно от
         get_history() -- нужен только набор id (см. ResourceMonitor,
