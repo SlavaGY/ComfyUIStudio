@@ -119,8 +119,20 @@ def test_fetch_queue_status_shapes_result(monkeypatch):
         "running": 1,
         "pending": 1,
         "running_ids": {"pid-running"},
+        "pending_ids": ("pid-pending",),
         "step_totals": {"pid-running": 20, "pid-pending": 15},
     }
+
+
+def test_fetch_queue_status_orders_pending_by_priority(monkeypatch):
+    monkeypatch.setattr(
+        "comfyui_studio.launcher.core.comfy_api.urllib.request.urlopen",
+        _urlopen_returning({
+            "queue_running": [],
+            "queue_pending": [[2, "second"], [10, "last"], [-1, "first"]],
+        }),
+    )
+    assert ComfyAPIClient(port=8188).get_queue().pending_ids == ("first", "second", "last")
 
 
 def test_fetch_queue_status_none_on_failure(monkeypatch):

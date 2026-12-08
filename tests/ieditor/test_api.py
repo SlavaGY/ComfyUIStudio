@@ -23,6 +23,7 @@ OLDER_JOBS = [
 def env(tmp_path, monkeypatch):
     monkeypatch.setattr(config_store, "DATA_DIR", tmp_path)
     comfy = MagicMock()
+    comfy.host, comfy.port = "127.0.0.1", 8188
     comfy.queue_prompt.return_value = JOB
     comfy.get_history.return_value = None
     comfy.get_queue_position.return_value = (True, 0)

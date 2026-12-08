@@ -53,6 +53,7 @@ def phone(tmp_path, monkeypatch):
     runtime.ieditor_port, runtime.comfy_port = 7865, 8188
     monkeypatch.setattr(ieditor_launcher, "is_ready", lambda port: True)
     comfy = Mock()
+    comfy.host, comfy.port = "127.0.0.1", 8188
     comfy.base_url = "http://127.0.0.1:8188"
     comfy.queue_prompt.return_value = JOB
     comfy.get_history.return_value = {
@@ -259,7 +260,11 @@ def test_completion_keeps_editor_path_even_with_imagine_running(monkeypatch):
 
     def get(url, **kwargs):
         assert ":7865/" in url  # Imagine must not claim this editor job.
-        return Reply({"jobs": [{"prompt_id": JOB}]} if url.endswith("/api/jobs") else {"state": "done", "images": [{"url": "api/image?filename=phone.png"}]})
+        assert not url.endswith("/api/jobs")
+        return Reply(
+            {"prompt_id": JOB} if url.endswith(f"/api/jobs/{JOB}")
+            else {"state": "done", "images": [{"url": "api/image?filename=phone.png"}]}
+        )
 
     monkeypatch.setattr("comfyui_studio.remote.generation_watcher.urllib.request.urlopen", get)
     watcher = GenerationWatcher(ConnectionHub())

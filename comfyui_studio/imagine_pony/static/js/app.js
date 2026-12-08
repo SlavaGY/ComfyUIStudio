@@ -989,9 +989,11 @@ async function loadFrame() {
 
 // ---------------------------------------------------------------- вспомогательные куски Imagine (галерея, лайтбокс)
 
-function appendPlate(url) {
+function appendPlate(url, promptId, outputIndex) {
   const plate = document.createElement('div');
   plate.className = 'plate';
+  plate.dataset.promptId = promptId;
+  plate.dataset.outputIndex = outputIndex;
   const img = document.createElement('img');
   img.src = url;
   img.alt = 'generated';
@@ -1080,6 +1082,7 @@ async function interruptGeneration(promptId, plate, stopBtn) {
 }
 
 async function pollGeneration(promptId, pendingPlate) {
+  pendingPlate.dataset.promptId = promptId;
   try {
     const res = await fetch(`api/generate/${promptId}/status`);
     const data = await res.json();
@@ -1102,9 +1105,11 @@ async function pollGeneration(promptId, pendingPlate) {
       // ожидания, а не наверх всей галереи -- иначе завершение одной
       // генерации визуально расталкивало плашки других, ещё не
       // готовых, генераций, стоящих в очереди (см. баг).
-      for (const img of data.images) {
-        insertPlateBefore(pendingPlate, img.url);
-      }
+      data.images.forEach((img, index) => {
+        const plate = galleryPlates(promptId).find((item) => item.dataset.outputIndex === String(index))
+          || insertPlateBefore(pendingPlate, img.url, promptId, index);
+        if (index === 0 && pendingPlate.dataset.focusWhenReady !== undefined) plate.click();
+      });
       pendingPlate.remove();
       finishGeneration();
       return;
@@ -1131,9 +1136,11 @@ async function pollGeneration(promptId, pendingPlate) {
   setTimeout(() => pollGeneration(promptId, pendingPlate), 1200);
 }
 
-function insertPlateBefore(referenceNode, url) {
+function insertPlateBefore(referenceNode, url, promptId, outputIndex) {
   const plate = document.createElement('div');
   plate.className = 'plate';
+  plate.dataset.promptId = promptId;
+  plate.dataset.outputIndex = outputIndex;
   const img = document.createElement('img');
   img.src = url;
   img.alt = 'generated';
@@ -1425,21 +1432,39 @@ async function initRecentGallery() {
   try {
     items = (await api('api/generate/recent?limit=20')).items || [];
   } catch { /* ComfyUI недоступен -- галерея просто пустая */ }
-  let found = !promptId;
   if (items.length) {
     el('galleryEmpty').hidden = true;
     for (const item of items) {
-      if (promptId && item.prompt_id === promptId) found = true;
-      for (const img of item.images) appendPlate(img.url);
+      item.images.forEach((img, index) => {
+        if (!galleryPlates(item.prompt_id).some((plate) => plate.dataset.outputIndex === String(index))) {
+          appendPlate(img.url, item.prompt_id, index);
+        }
+      });
     }
   }
-  if (promptId && !found) {
-    const plate = addPendingPlate();
-    state.activeGenerations += 1;
-    updateGenerateBtnLabel();
-    pollGeneration(promptId, plate);
-  }
+  if (promptId) focusStudioJob(promptId);
 }
+
+function galleryPlates(promptId) {
+  return [...el('galleryGrid').querySelectorAll('[data-prompt-id]')]
+    .filter((plate) => plate.dataset.promptId === promptId);
+}
+
+function focusStudioJob(promptId) {
+  const [plate] = galleryPlates(promptId);
+  if (plate) {
+    plate.scrollIntoView({block: 'nearest'});
+    if (plate.dataset.outputIndex !== undefined) plate.click();
+    return;
+  }
+  const pending = addPendingPlate();
+  pending.dataset.focusWhenReady = '';
+  state.activeGenerations += 1;
+  updateGenerateBtnLabel();
+  void pollGeneration(promptId, pending);
+}
+
+window.openStudioJob = focusStudioJob;
 
 function wireStaticHandlers() {
   el('generateBtn').addEventListener('click', onGenerate);

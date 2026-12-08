@@ -117,10 +117,6 @@ async function init() {
 // когда prompt_id вообще был передан.
 async function initDeepLinkedGeneration() {
   const promptId = new URLSearchParams(location.search).get('prompt_id');
-  // Без prompt_id (обычный запуск апп) искать в recent нечего -- сразу
-  // считаем "найденным", чтобы не уйти ниже в опрос несуществующего id.
-  let foundTappedOne = !promptId;
-
   let items = [];
   try {
     const res = await fetch('api/generate/recent?limit=20');
@@ -135,35 +131,48 @@ async function initDeepLinkedGeneration() {
   if (items.length) {
     el('galleryEmpty').hidden = true;
     for (const item of items) {
-      if (promptId && item.prompt_id === promptId) foundTappedOne = true;
-      for (const img of item.images) {
-        appendPlate(img.url);
-      }
+      item.images.forEach((img, index) => {
+        if (!galleryPlates(item.prompt_id).some((plate) => plate.dataset.outputIndex === String(index))) {
+          appendPlate(img.url, item.prompt_id, index);
+        }
+      });
     }
   }
 
-  if (promptId && !foundTappedOne) {
-    // Генерация из уведомления либо ещё не попала в /history (только
-    // что завершилась/вот-вот завершится -- гонка между push и записью
-    // в историю ComfyUI), либо recent-запрос выше не удался вовсе --
-    // оба случая закрывает уже существующий путь опроса конкретного
-    // prompt_id, тот же, что и для обычной, только что запущенной со
-    // страницы генерации.
-    const pendingPlate = addPendingPlate();
-    state.activeGenerations = (state.activeGenerations || 0) + 1;
-    updateGenerateBtnLabel();
-    pollGeneration(promptId, pendingPlate);
-  }
+  if (promptId) focusStudioJob(promptId);
 }
+
+function galleryPlates(promptId) {
+  return [...el('galleryGrid').querySelectorAll('[data-prompt-id]')]
+    .filter((plate) => plate.dataset.promptId === promptId);
+}
+
+function focusStudioJob(promptId) {
+  const [plate] = galleryPlates(promptId);
+  if (plate) {
+    plate.scrollIntoView({block: 'nearest'});
+    if (plate.dataset.outputIndex !== undefined) plate.click();
+    return;
+  }
+  const pending = addPendingPlate();
+  pending.dataset.focusWhenReady = '';
+  state.activeGenerations = (state.activeGenerations || 0) + 1;
+  updateGenerateBtnLabel();
+  void pollGeneration(promptId, pending);
+}
+
+window.openStudioJob = focusStudioJob;
 
 // Тот же приём, что и insertPlateBefore() ниже (клик -> лайтбокс), но
 // добавляет плашку В КОНЕЦ текущего списка, а не перед конкретным
 // узлом -- нужно для initDeepLinkedGeneration(), которая строит галерею
 // с нуля из уже готового списка (в порядке "от новых к старым", см.
 // /api/generate/recent), а не вставляет один результат в существующую.
-function appendPlate(url) {
+function appendPlate(url, promptId, outputIndex) {
   const plate = document.createElement('div');
   plate.className = 'plate';
+  plate.dataset.promptId = promptId;
+  plate.dataset.outputIndex = outputIndex;
   const img = document.createElement('img');
   img.src = url;
   img.alt = 'generated';
@@ -882,6 +891,7 @@ async function interruptGeneration(promptId, plate, stopBtn) {
 }
 
 async function pollGeneration(promptId, pendingPlate) {
+  pendingPlate.dataset.promptId = promptId;
   try {
     const res = await fetch(`api/generate/${promptId}/status`);
     const data = await res.json();
@@ -904,9 +914,11 @@ async function pollGeneration(promptId, pendingPlate) {
       // ожидания, а не наверх всей галереи -- иначе завершение одной
       // генерации визуально расталкивало плашки других, ещё не
       // готовых, генераций, стоящих в очереди (см. баг).
-      for (const img of data.images) {
-        insertPlateBefore(pendingPlate, img.url);
-      }
+      data.images.forEach((img, index) => {
+        const plate = galleryPlates(promptId).find((item) => item.dataset.outputIndex === String(index))
+          || insertPlateBefore(pendingPlate, img.url, promptId, index);
+        if (index === 0 && pendingPlate.dataset.focusWhenReady !== undefined) plate.click();
+      });
       pendingPlate.remove();
       finishGeneration();
       return;
@@ -933,9 +945,11 @@ async function pollGeneration(promptId, pendingPlate) {
   setTimeout(() => pollGeneration(promptId, pendingPlate), 1200);
 }
 
-function insertPlateBefore(referenceNode, url) {
+function insertPlateBefore(referenceNode, url, promptId, outputIndex) {
   const plate = document.createElement('div');
   plate.className = 'plate';
+  plate.dataset.promptId = promptId;
+  plate.dataset.outputIndex = outputIndex;
   const img = document.createElement('img');
   img.src = url;
   img.alt = 'generated';

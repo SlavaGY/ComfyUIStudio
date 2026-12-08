@@ -20,6 +20,7 @@ from starlette.concurrency import run_in_threadpool
 
 from comfyui_studio.imagine.backend.comfy_client import ComfyClient, ComfyUIError
 from comfyui_studio.imagine.backend.workflow import find_output_images
+from comfyui_studio.job_index import JobIndex, server_id
 from comfyui_studio.web_common import (
     CachedStaticFiles,
     CachePolicyMiddleware,
@@ -28,6 +29,7 @@ from comfyui_studio.web_common import (
     static_dir,
 )
 from comfyui_studio.web_common.image_stream import stream_image
+from comfyui_studio.web_common.queue_actions import cancel_pending_job
 
 from . import config_store, source_store, workflow
 
@@ -201,7 +203,8 @@ def generate(body: FormState):
     except config_store.HistoryUnavailable as exc:
         raise HTTPException(503, history_error(exc)) from exc
     try:
-        prompt_id = get_client(30.0).queue_prompt(graph)
+        client = get_client(30.0)
+        prompt_id = client.queue_prompt(graph)
     except ComfyUIError as exc:
         raise HTTPException(502, f"ComfyUI отклонил задание: {exc}") from exc
     defaults = workflow.defaults()
@@ -218,7 +221,9 @@ def generate(body: FormState):
             **{key: defaults[key] for key in ("model", "text_encoder", "vae")},
         },
     }
-    return config_store.remember_job(job)
+    saved = config_store.remember_job(job)
+    JobIndex().register(server_id(client.host, client.port), prompt_id, "ieditor")
+    return saved
 
 
 def history_error(exc: config_store.HistoryUnavailable):
@@ -364,6 +369,19 @@ def interrupt(prompt_id: uuid.UUID):
         raise HTTPException(502, str(exc)) from exc
     # It may have finished between the click and the queue check.
     return {"ok": True, **generation_status(prompt_id)}
+
+
+@app.post("/api/generate/{prompt_id}/cancel-pending")
+def cancel_pending(prompt_id: uuid.UUID):
+    target = str(prompt_id)
+    job = config_store.get_job(target)
+    if job is None:
+        raise HTTPException(404, "Задание IEditor не найдено.")
+    if job.get("result"):
+        raise HTTPException(409, "Задание уже завершено.")
+    cancel_pending_job(get_client(), target, "ieditor")
+    result = {"state": "cancelled", "images": [], "completed_at": time.time()}
+    return config_store.save_result(target, result)
 
 
 @app.get("/api/image")

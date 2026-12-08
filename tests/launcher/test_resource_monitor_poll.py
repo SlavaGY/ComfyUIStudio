@@ -87,6 +87,9 @@ class FakeAPI:
     def get_history_ids(self, port=None, timeout=None):
         return self.history_ids
 
+    def get_history_state(self, prompt_id, port=None, timeout=None):
+        return "done" if self.history_ids and prompt_id in self.history_ids else "unknown"
+
 
 def _queue(running_ids=(), pending=0, step_totals=None):
     running_ids = set(running_ids)
@@ -138,6 +141,33 @@ def test_poll_without_comfy_has_only_hardware_keys(h):
     assert stats["ram_percent"] == 50.0
     assert stats["ram_used_gb"] == 8.0
     assert stats["ram_total_gb"] == 16.0
+
+
+def test_queue_details_merge_owners_positions_and_connection_state(h, tmp_path):
+    from comfyui_studio.job_index import JobIndex
+
+    h.port = 8188
+    h.monitor._job_index = JobIndex(tmp_path / "jobs.db")
+    h.monitor._job_index.register("127.0.0.1:8188", "editor", "ieditor")
+    h.api.queue = QueueState(1, 2, {"direct"}, {}, ("editor", "unregistered"))
+    h.api.history_ids = set()
+    h.poll()
+    snapshot = h.monitor.queue_snapshot
+    assert snapshot.connected
+    assert [(job.prompt_id, job.source, job.position) for job in snapshot.items] == [
+        ("direct", None, None), ("editor", "ieditor", 1), ("unregistered", None, 2),
+    ]
+
+    h.api.queue = None
+    h.poll()
+    assert not h.monitor.queue_snapshot.connected
+    assert h.monitor.queue_snapshot.last_updated == snapshot.last_updated
+    assert h.monitor.queue_snapshot.items == snapshot.items
+
+    h.monitor.note_queue_cancellation(h.port, "editor")
+    h.api.queue = QueueState(1, 1, {"direct"}, {}, ("unregistered",))
+    h.poll()
+    assert h.monitor.queue_snapshot.items[-1].state == "cancelled"
 
 
 def test_poll_emits_exactly_once_per_call(h):

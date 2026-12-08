@@ -42,8 +42,10 @@ from __future__ import annotations
 import asyncio
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 
+from ..job_index import JobIndex, server_id
 from ..launcher.core.comfy_api import ComfyAPIClient
 from . import fcm
 from .state import runtime
@@ -57,6 +59,7 @@ class GenerationWatcher:
     def __init__(self, hub: ConnectionHub) -> None:
         self._hub = hub
         self._comfy_client = ComfyAPIClient()
+        self._job_index = JobIndex()
         # prompt_id заданий, которые в ПРЕДЫДУЩЕМ опросе числились
         # выполняющимися -- сравнение с текущим running_ids на каждом
         # тике и даёт события generation.started/generation.completed
@@ -167,6 +170,18 @@ class GenerationWatcher:
         "unknown" -> None). Контракт GET /api/generate/{id}/status у них
         одинаков, различаются порт и префикс проксирования."""
         self._resolved_app_path = None
+        ports = {
+            "ieditor": runtime.ieditor_port,
+            "imagine": runtime.imagine_port,
+            "imagine_pony": runtime.imagine_pony_port,
+        }
+        source = (
+            self._job_index.source(server_id(runtime.comfy_host, runtime.comfy_port), prompt_id)
+            if runtime.comfy_port is not None else None
+        )
+        if source is not None and source in ports:
+            self._resolved_app_path = f"/apps/{source}/"
+            return self._fetch_app_status(prompt_id, ports[source], self._resolved_app_path)
         if self._ieditor_owns_job(prompt_id):
             self._resolved_app_path = "/apps/ieditor/"
             return self._fetch_app_status(prompt_id, runtime.ieditor_port, self._resolved_app_path)
@@ -181,17 +196,31 @@ class GenerationWatcher:
         return None
 
     def _ieditor_owns_job(self, prompt_id: str) -> bool:
-        """Also works with an IEditor already open before Remote was updated.
-
-        Older image apps can answer /status for any ComfyUI history entry.
-        Resolve IEditor through its job list first so the phone receives the
-        right app path even while Imagine is running on the same server.
-        """
+        """Check registration by ID, falling back only for older IEditor versions."""
         if runtime.ieditor_port is None:
+            return False
+        base = f"http://127.0.0.1:{runtime.ieditor_port}/api/jobs"
+        path = urllib.parse.quote(prompt_id, safe="")
+        try:
+            with urllib.request.urlopen(f"{base}/{path}", timeout=IMAGINE_STATUS_TIMEOUT_SECONDS) as response:
+                data = json.loads(response.read())
+            return isinstance(data, dict) and data.get("prompt_id") == prompt_id
+        except urllib.error.HTTPError as error:
+            if error.code != 404:
+                return False
+            try:
+                with error:
+                    data = json.loads(error.read())
+            except (OSError, ValueError):
+                data = {}
+            detail = data.get("detail") if isinstance(data, dict) else None
+            if isinstance(detail, dict) and detail.get("code") == "ieditor_job_not_found":
+                return False
+        except (OSError, ValueError):
             return False
         try:
             with urllib.request.urlopen(
-                f"http://127.0.0.1:{runtime.ieditor_port}/api/jobs",
+                base,
                 timeout=IMAGINE_STATUS_TIMEOUT_SECONDS,
             ) as response:
                 data = json.loads(response.read())
@@ -207,7 +236,8 @@ class GenerationWatcher:
         недоступен или ответил не тем, что ожидалось)."""
         if port is None:
             return None
-        url = f"http://127.0.0.1:{port}/api/generate/{prompt_id}/status"
+        path = urllib.parse.quote(prompt_id, safe="")
+        url = f"http://127.0.0.1:{port}/api/generate/{path}/status"
         try:
             with urllib.request.urlopen(url, timeout=IMAGINE_STATUS_TIMEOUT_SECONDS) as resp:
                 data = json.loads(resp.read())

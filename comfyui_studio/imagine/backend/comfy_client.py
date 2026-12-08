@@ -140,6 +140,14 @@ class ComfyClient:
     def interrupt(self) -> None:
         self._post("/interrupt", {})
 
+    def delete_pending(self, prompt_id: str) -> bool:
+        running, position = self.get_queue_position(prompt_id)
+        if running or position is None:
+            return False
+        self._post("/queue", {"delete": [prompt_id]})
+        running, position = self.get_queue_position(prompt_id)
+        return not running and position is None and self.get_history(prompt_id) is None
+
     def free_memory(self, unload_models: bool = True, free_memory: bool = True) -> None:
         """POST /free -- штатный эндпоинт ComfyUI для выгрузки моделей
         из VRAM/RAM без перезапуска сервера."""
