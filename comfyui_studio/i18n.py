@@ -102,6 +102,7 @@ TRANSLATIONS = {
         "ID задания": "Job ID",
         "Открыть задание": "Open job",
         "Профили запуска ComfyUI": "ComfyUI launch profiles",
+        "Управление профилями": "Manage profiles",
         "Основной": "Main",
         "Из текущих настроек": "Create from current settings",
         "Копировать профиль": "Copy profile",

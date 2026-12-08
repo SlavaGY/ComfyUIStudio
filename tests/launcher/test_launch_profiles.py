@@ -68,26 +68,26 @@ def test_profiles_widget_creates_copies_switches_and_requires_replacement(qtbot,
         return QMessageBox.Yes
 
     monkeypatch.setattr(QMessageBox, "question", confirm)
-    box.copy_btn.click()
+    box.copy_action.trigger()
     page.script_combo.setCurrentText("run_cpu.bat")
     page.arg_widgets["cpu"]["check"].setChecked(True)
-    box.create_btn.click()
+    box.create_action.trigger()
     page.script_combo.setCurrentText("run_nvidia.bat")
     page.arg_widgets["cpu"]["check"].setChecked(False)
     page.set_editable(False)
     box._select(box.combo.findText("CPU preset"))
     assert "следующем запуске" in previews[-1]
     assert page.collect()["script"] == "run_cpu.bat"
-    box.rename_btn.click()
+    box.rename_action.trigger()
     assert box.combo.currentText() == "CPU optimized"
     key = box.data["active_id"]
 
     monkeypatch.setattr(QInputDialog, "getItem", lambda *_args, **_kwargs: ("", False))
-    box.remove_btn.click()
+    box.remove_action.trigger()
     assert box.data["active_id"] == key
     assert key in box.data["profiles"]
 
     monkeypatch.setattr(QInputDialog, "getItem", lambda *_args, **_kwargs: ("GPU preset", True))
-    box.remove_btn.click()
+    box.remove_action.trigger()
     assert key not in box.data["profiles"]
     assert page.collect()["script"] == "run_nvidia.bat"

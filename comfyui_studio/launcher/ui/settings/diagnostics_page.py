@@ -69,9 +69,12 @@ class DiagnosticsSettingsPage(QWidget):
         controls.addWidget(self.tool_label)
         controls.addWidget(self.tool_combo)
         controls.addStretch()
-        controls.addWidget(self.refresh_btn)
-        controls.addWidget(self.copy_btn)
         layout.addLayout(controls)
+        actions = QHBoxLayout()
+        actions.addWidget(self.refresh_btn)
+        actions.addWidget(self.copy_btn)
+        actions.addStretch()
+        layout.addLayout(actions)
 
         self.grid = QGridLayout()
         self.grid.setColumnStretch(2, 1)
@@ -102,7 +105,8 @@ class DiagnosticsSettingsPage(QWidget):
     def _add_row(self, probe: DiagnosticProbe) -> _Row:
         component, state, reason = QLabel(), QLabel(), QLabel()
         reason.setTextFormat(Qt.TextFormat.PlainText)
-        reason.setWordWrap(True)
+        for label in (component, state, reason):
+            label.setWordWrap(True)
         actions = QVBoxLayout()
         retry, action = QPushButton(), QPushButton()
         actions.addWidget(retry)

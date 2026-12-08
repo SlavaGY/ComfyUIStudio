@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
     QLabel,
+    QMenu,
     QMessageBox,
     QPushButton,
     QVBoxLayout,
@@ -39,20 +40,20 @@ class LaunchProfilesBox(QGroupBox):
         row = QHBoxLayout()
         layout.addLayout(row)
         self.combo = QComboBox()
+        self.combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo.setMinimumContentsLength(10)
+        self.combo.setMaximumWidth(215)
         self.combo.activated.connect(self._select)
         row.addWidget(self.combo, 1)
-        self.create_btn = QPushButton()
-        self.create_btn.clicked.connect(lambda: self._add(self.get_values()))
-        row.addWidget(self.create_btn)
-        self.copy_btn = QPushButton()
-        self.copy_btn.clicked.connect(lambda: self._add(launch_values(self._active_profile())))
-        row.addWidget(self.copy_btn)
-        self.rename_btn = QPushButton()
-        self.rename_btn.clicked.connect(self._rename)
-        row.addWidget(self.rename_btn)
-        self.remove_btn = QPushButton()
-        self.remove_btn.clicked.connect(self._remove)
-        row.addWidget(self.remove_btn)
+        self.manage_btn = QPushButton()
+        menu = QMenu(self.manage_btn)
+        self.create_action = menu.addAction("", lambda: self._add(self.get_values()))
+        self.copy_action = menu.addAction("", lambda: self._add(launch_values(self._active_profile())))
+        self.rename_action = menu.addAction("", self._rename)
+        self.remove_action = menu.addAction("", self._remove)
+        self.manage_btn.setMenu(menu)
+        row.addWidget(self.manage_btn)
+        row.addStretch()
         self.hint = QLabel()
         self.hint.setWordWrap(True)
         self.hint.setObjectName("mutedLabel")
@@ -72,7 +73,7 @@ class LaunchProfilesBox(QGroupBox):
             for key, profile in self.data["profiles"].items():
                 self.combo.addItem(self._display_name(key, profile), key)
             self.combo.setCurrentIndex(self.combo.findData(self.data["active_id"]))
-        self.remove_btn.setEnabled(self.combo.count() > 1)
+        self.remove_action.setEnabled(self.combo.count() > 1)
 
     def values(self):
         self._active_profile().update(launch_values(self.get_values()))
@@ -160,10 +161,11 @@ class LaunchProfilesBox(QGroupBox):
     def retranslate(self):
         tr = self.tr_text
         self.setTitle(tr("Профили запуска ComfyUI"))
-        self.create_btn.setText(tr("Из текущих настроек"))
-        self.copy_btn.setText(tr("Копировать профиль"))
-        self.rename_btn.setText(tr("Переименовать профиль"))
-        self.remove_btn.setText(tr("Удалить профиль"))
+        self.manage_btn.setText(tr("Управление профилями"))
+        self.create_action.setText(tr("Из текущих настроек"))
+        self.copy_action.setText(tr("Копировать профиль"))
+        self.rename_action.setText(tr("Переименовать профиль"))
+        self.remove_action.setText(tr("Удалить профиль"))
         self.hint.setText(tr("Профиль применится при следующем запуске ComfyUI."))
         self.hint.setVisible(self.running)
         self._refresh_combo()
