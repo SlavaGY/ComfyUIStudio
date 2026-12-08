@@ -201,7 +201,9 @@ class ComfyAPIClient:
         if p is None:
             return False
         url = f"http://127.0.0.1:{p}/api/jobs/00000000-0000-4000-8000-000000000000/cancel"
-        request = urllib.request.Request(url, method="OPTIONS")
+        # ComfyUI's CORS middleware answers OPTIONS for every path. TRACE
+        # reaches its router and cannot invoke the POST handler.
+        request = urllib.request.Request(url, method="TRACE")
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 methods = response.headers.get("Allow", "")

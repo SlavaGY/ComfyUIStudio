@@ -142,13 +142,13 @@ def test_addressed_cancel_probe_never_posts_and_requires_the_post_route(monkeypa
     def fake_open(request, timeout):
         seen.append((request.get_method(), request.full_url))
         headers = Message()
-        headers["Allow"] = "POST"
+        headers["Allow"] = "GET,HEAD,POST"
         raise urllib.error.HTTPError(request.full_url, 405, "Method Not Allowed", headers, BytesIO())
 
     client = ComfyAPIClient(port=8188)
     monkeypatch.setattr("urllib.request.urlopen", fake_open)
     assert client.supports_addressed_cancel()
-    assert seen == [("OPTIONS", "http://127.0.0.1:8188/api/jobs/00000000-0000-4000-8000-000000000000/cancel")]
+    assert seen == [("TRACE", "http://127.0.0.1:8188/api/jobs/00000000-0000-4000-8000-000000000000/cancel")]
     monkeypatch.setattr(
         "urllib.request.urlopen",
         _urlopen_raising(urllib.error.HTTPError("url", 404, "Not Found", None, BytesIO())),
