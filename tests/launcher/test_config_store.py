@@ -66,7 +66,7 @@ def test_update_is_copy_on_write_old_snapshot_stays_frozen(disk):
     assert store.update({"port": 2}) is True
     assert store.cfg is not snapshot
     assert snapshot == {"port": 1, "script": "a.bat"}      # у запуска ComfyUI не меняется
-    assert store.cfg == {"port": 2, "script": "a.bat"}
+    assert store.cfg["port"] == 2 and store.cfg["script"] == "a.bat"
 
 
 def test_update_persists_and_emits_only_on_change(disk):

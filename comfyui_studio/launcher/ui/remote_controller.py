@@ -184,9 +184,13 @@ class RemoteController(QObject):
         QTimer.singleShot(READY_POLL_INTERVAL_MS, self._poll_ready)
 
     def stop(self):
-        if self.process:
-            self.process.stop()
-            self.process = None
+        self.prepare_stop()
+        return self.finish_stop(self.stop_process())
+
+    def shutdown_pid(self):
+        return self.process.proc.pid if self.is_running() else None
+
+    def prepare_stop(self):
         self._inflight.clear()  # ответы уже летящих запросов станут устаревшими
         self._ready_probe.cancel()
         self._pc_status_push.cancel()
@@ -194,7 +198,21 @@ class RemoteController(QObject):
             self._ssh_worker = None
             self._ssh_proc = None
             self._view.set_remote_ssh_busy(False)
+
+    def stop_process(self):
+        if self.process is not None:
+            self.process.stop()
+            return not self.process.is_running()
+        return True
+
+    def finish_stop(self, complete):
+        if not complete:
+            self._view.set_remote_running_state(True)
+            log.error("Failed to stop Remote; the process is still available for a retry")
+            return False
+        self.process = None
         self._view.set_remote_running_state(False)
+        return True
 
     def on_enable_toggled(self, enabled: bool):
         if enabled:

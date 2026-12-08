@@ -55,6 +55,7 @@ imagine = [
     "uvicorn[standard]>=0.27",
     "pydantic>=2",
     "python-multipart>=0.0.9",
+    "tzdata>=2024.1",
     # НОВОЕ (Remote, этап 3 дорожной карты): async WS-клиент внутри
     # comfyui_studio/imagine/backend/progress_forwarder.py (Imagine ->
     # ComfyUI, трансляция progress в Remote) -- та же библиотека, что

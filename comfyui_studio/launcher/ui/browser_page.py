@@ -3,7 +3,7 @@
 import json
 import os
 
-from PySide6.QtCore import QStandardPaths, Qt, QUrl, Signal
+from PySide6.QtCore import QObject, QStandardPaths, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QPalette
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
 from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -65,6 +65,31 @@ class RestrictedWebPage(QWebEnginePage):
         return temp_page
 
 
+class SharedBrowserProfile(QObject):
+    """One persistent profile and one download handler for the ComfyUI family."""
+
+    def __init__(self, name, directory, parent=None):
+        super().__init__(parent)
+        os.makedirs(directory, exist_ok=True)
+        self.profile = QWebEngineProfile(name, self)
+        self.profile.setPersistentStoragePath(directory)
+        self._views = {}
+        self.profile.downloadRequested.connect(self._download)
+
+    def attach(self, engine_page, browser):
+        self._views[engine_page] = browser
+
+    def detach(self, engine_page):
+        self._views.pop(engine_page, None)
+
+    def _download(self, request):
+        browser = self._views.get(request.page())
+        if browser is None:
+            request.cancel()
+        else:
+            browser._on_download_requested(request)
+
+
 class BrowserPage(QWidget):
     # Имя/папка профиля WebEngine и подписи кнопок -- атрибуты класса, чтобы
     # другой сервис (Ultimate RVC, см. rvc_browser_page.py) мог показать
@@ -84,8 +109,9 @@ class BrowserPage(QWidget):
     settings_requested = Signal()
     stop_requested = Signal()
     load_finished = Signal(bool)
+    engine_page_created = Signal(object)
 
-    def __init__(self, loc=None, parent=None):
+    def __init__(self, loc=None, parent=None, *, shared_profile=None):
         super().__init__(parent)
         self.loc = loc
         layout = QVBoxLayout(self)
@@ -142,7 +168,8 @@ class BrowserPage(QWidget):
         layout.addWidget(self._retry_btn, alignment=Qt.AlignHCenter)
         self._retry_btn.hide()
 
-        self._profile = None
+        self._shared_profile = shared_profile
+        self._profile = shared_profile.profile if shared_profile is not None else None
         self._page = None
         self._profile_ready = True
         self._port = None
@@ -155,6 +182,8 @@ class BrowserPage(QWidget):
         # (window.app ещё не создан фронтендом), либо выполнится в
         # контексте предыдущей/пустой страницы.
         self._page_ready = False
+        self._pending_job = None
+        self._ready_scripts = []
 
     def _tr(self, text):
         return self.loc.tr(text) if self.loc is not None else text
@@ -201,10 +230,18 @@ class BrowserPage(QWidget):
         self._page.loadFinished.connect(
             lambda ok, page=self._page: self._on_page_load_finished(page, ok)
         )
+        if self._shared_profile is not None:
+            self._shared_profile.attach(self._page, self)
+        self.engine_page_created.emit(self._page)
         self.view.setPage(self._page)
-        if previous_page is not None:
-            previous_page.deleteLater()
+        self._delete_page(previous_page)
         self.view.load(QUrl(f"http://127.0.0.1:{port}/"))
+
+    def _delete_page(self, page):
+        if page is not None:
+            if self._shared_profile is not None:
+                self._shared_profile.detach(page)
+            page.deleteLater()
 
     def _on_profile_created(self, profile):
         profile.downloadRequested.connect(self._on_download_requested)
@@ -235,6 +272,12 @@ class BrowserPage(QWidget):
         self._browser_stack.setCurrentWidget(self.view if ok else self._loading_label)
         self._retry_btn.setVisible(not ok and self._port is not None)
         self.load_finished.emit(ok)
+        if ok and self._pending_job is not None:
+            self.open_job(self._pending_job)
+        if ok and self._page is not None:
+            scripts, self._ready_scripts = self._ready_scripts, []
+            for script in scripts:
+                self._page.runJavaScript(script)
 
     def _on_page_load_finished(self, page, ok):
         if page is self._page:
@@ -251,6 +294,61 @@ class BrowserPage(QWidget):
     def _retry(self):
         if self._port is not None:
             self.load(self._port, allow_downloads=self._allow_downloads)
+
+    def needs_reload(self):
+        return self._port is None or self._load_failed
+
+    def set_workspace_visibility(self, visible):
+        if self._page is not None:
+            self._page.setVisible(visible)
+
+    def open_job(self, prompt_id):
+        if not self._page_ready:
+            self._pending_job = prompt_id
+            return
+        self._pending_job = None
+        self._page.runJavaScript(f"window.openStudioJob?.({json.dumps(prompt_id)})")
+
+    def run_when_ready(self, script):
+        if self._page is not None and self._page_ready:
+            self._page.runJavaScript(script)
+        else:
+            self._ready_scripts.append(script)
+
+    def flush_ieditor_draft(self, on_done=None):
+        page = self._page
+        if page is None or not self._page_ready:
+            if on_done is not None:
+                on_done(True)
+            return
+        if on_done is None:
+            page.runJavaScript("void window.flushIEditorDraft?.()")
+            return
+
+        # Qt WebEngine's JavaScript callback cannot return a Promise. Leave
+        # the page alive until its own save resolves so its request can finish.
+        page.runJavaScript("""
+            window.studioDraftCloseResult = '';
+            Promise.resolve(window.flushIEditorDraft?.()).then(
+                saved => { window.studioDraftCloseResult = saved === false ? 'failed' : 'saved'; },
+                () => { window.studioDraftCloseResult = 'failed'; }
+            );
+        """)
+
+        def check(remaining):
+            if page is not self._page or not self._page_ready:
+                on_done(False)
+                return
+
+            def receive(value):
+                if value or remaining == 0:
+                    on_done(value == "saved")
+                else:
+                    QTimer.singleShot(100, self, lambda: check(remaining - 1))
+
+            page.runJavaScript("window.studioDraftCloseResult", receive)
+
+        check(50)
 
     def _show_loading_screen(self):
         screen = self._loading_screen if self._modern_interface else self._loading_label
@@ -318,13 +416,14 @@ class BrowserPage(QWidget):
         self._load_failed = False
         self._port = None
         self._pending_port = None
+        self._pending_job = None
+        self._ready_scripts.clear()
         self._allow_downloads = False
         self._retry_btn.hide()
         self._update_loading_text()
         self._browser_stack.setCurrentWidget(self._loading_label)
-        if self._profile is not None and self._profile_ready:
-            self.view.setPage(QWebEnginePage(self._profile, self.view))
-        if self._page is not None:
-            self._page.deleteLater()
-            self._page = None
+        page, self._page = self._page, None
+        if page is not None:
+            self.view.setPage(None)
+            self._delete_page(page)
 

@@ -46,8 +46,10 @@ monkeypatch, не может записать в настоящие данные
 from __future__ import annotations
 
 import atexit
+import gc
 import os
 import shutil
+import sys
 import tempfile
 
 import pytest
@@ -63,6 +65,27 @@ os.environ["COMFYUI_LAUNCHER_DATA_DIR"] = os.path.join(_SESSION_DATA_ROOT, "Comf
 # если у разработчика задан свой каталог Imagine — тесты его не трогают
 os.environ.pop("IMAGINE_DATA_DIR", None)
 atexit.register(shutil.rmtree, _SESSION_DATA_ROOT, ignore_errors=True)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _qt_collection_on_main_thread():
+    if sys.platform != "win32" or not gc.isenabled():
+        yield False
+        return
+    # Automatic cyclic GC can finalize a Python Qt wrapper on the thread
+    # serving a test socket. Such objects belong to the GUI thread on Windows.
+    gc.disable()
+    try:
+        yield True
+    finally:
+        gc.enable()
+
+
+@pytest.fixture(autouse=True)
+def _collect_after_test(_qt_collection_on_main_thread):
+    yield
+    if _qt_collection_on_main_thread:
+        gc.collect()
 
 
 @pytest.fixture(autouse=True)

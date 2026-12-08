@@ -6,14 +6,17 @@
 
 import os
 import sys
+from collections.abc import Callable
+from dataclasses import dataclass
+from subprocess import SubprocessError
 
-from PySide6.QtCore import Qt, QTimer
+import psutil
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
     QMessageBox,
-    QStackedWidget,
     QSystemTrayIcon,
 )
 
@@ -21,32 +24,43 @@ from comfyui_studio.i18n import LocalizationManager
 from comfyui_studio.themes.theme_manager import ThemeManager
 
 from ..core.background import BackgroundTask
-from ..core.comfy_api import ComfyAPIClient
+from ..core.comfy_api import ComfyAPIClient, QueueState
 from ..core.comfy_process import ProcessLogBridge
 from ..core.config import take_load_warning
 from ..core.config_store import ConfigStore
 from ..core.constants import APP_NAME, PROJECT_ROOT
 from ..core.launch_mode import (
     COMFYUI,
-    IEDITOR,
+    LM_STUDIO,
     LM_STUDIO_APP,
     RVC,
     RVC_GRADIO,
+    is_comfy_family,
+    mode_label,
     normalize_mode,
     rvc_process_kind,
 )
 from ..core.logging_setup import ICON_PATH, log, set_console_log_level
+from ..core.managed_process import terminate_process_tree
 from ..core.rvc_process import MODE_APP, MODE_GRADIO, rvc_settings
 from ..core.system_monitor import ResourceMonitor
-from ..core.workloads import active_port
+from ..core.workloads import (
+    WorkloadIdentity,
+    active_port,
+    active_workloads,
+    owned_workloads,
+    stop_workload,
+)
 from ..integration.comfy_theme import COMFY_PALETTE_MAP
-from .browser_page import BrowserPage
+from .browser_page import BrowserPage, SharedBrowserProfile
 from .launch_controller import LaunchController
 from .lm_studio_app_controller import LmStudioAppController
 from .lm_studio_browser_page import LmStudioBrowserPage
 from .lm_studio_controller import LmStudioController
 from .lm_studio_page import LmStudioPage
+from .queue_controller import QueueController
 from .remote_controller import RemoteController
+from .result_transfer_controller import ResultTransferController
 from .rvc_browser_page import RvcBrowserPage
 from .rvc_controller import FAILED as RVC_FAILED
 from .rvc_controller import RUNNING as RVC_RUNNING
@@ -55,9 +69,34 @@ from .rvc_controller import STOPPED as RVC_STOPPED
 from .rvc_controller import RvcController
 from .settings_page import SettingsPage
 from .tray import TrayIcon
+from .workspace import Workspace
+
+
+@dataclass
+class ShutdownPlan:
+    desktop_modes: list[str]
+    remote_workloads: dict[str, WorkloadIdentity]
+    lm_studio: bool
+    lm_studio_app: bool
+    remote: bool
+    rvc: bool
+    attached_comfy: bool
+    queue_port: int | None
+    queue: QueueState | None = None
+    queue_error: Exception | None = None
+
+
+def _stop_for_shutdown(stop, label):
+    try:
+        return stop() is not False
+    except (OSError, RuntimeError, SubprocessError, ValueError, psutil.Error):
+        log.exception("Failed to stop %s", label)
+        return False
 
 
 class MainWindow(QMainWindow):
+    workspace_page_created = Signal(str, object)
+
     def __init__(self, theme_manager: ThemeManager, loc=None):
         super().__init__()
         self.setWindowTitle(APP_NAME)
@@ -77,33 +116,22 @@ class MainWindow(QMainWindow):
         self._quitting = False
         self._stop_queue_task = BackgroundTask(self)
         self._stop_confirmation_pending = False
+        self._stop_draft_pending = False
+        self._shutdown_task = BackgroundTask(self)
+        self._shutdown_pending = False
+        self._shutdown_remote_workloads: dict[str, WorkloadIdentity] = {}
 
         self.log_bridge = ProcessLogBridge()
         self.log_bridge.line_received.connect(self._on_process_log_line)
 
-        self.stack = QStackedWidget()
-        self.setCentralWidget(self.stack)
-
         self.settings_page = SettingsPage(self.config, theme_manager, loc)
-        self.browser_page = BrowserPage(loc)
-        self._browser_mode = None
-        self.browser_page.load_finished.connect(self._sync_comfy_theme_after_load)
-
-        # Ultimate RVC (этап RVC-1): своя страница браузера (свой профиль
-        # WebEngine) -- ComfyUI и RVC могут работать одновременно, и
-        # переключение между ними не должно сбрасывать открытую страницу.
-        self.rvc_browser_page = RvcBrowserPage(loc)
-        self.lm_studio_page = LmStudioPage(loc)
-        self.lm_studio_browser_page = LmStudioBrowserPage(loc)
-
-        self.stack.addWidget(self.settings_page)
-        self.stack.addWidget(self.browser_page)
-        self.stack.addWidget(self.rvc_browser_page)
-        self.stack.addWidget(self.lm_studio_page)
-        self.stack.addWidget(self.lm_studio_browser_page)
-        for page in (self.browser_page, self.rvc_browser_page, self.lm_studio_browser_page):
-            page.configure_appearance(self.config.cfg)
-            self.config.changed.connect(page.configure_appearance)
+        self._comfy_profile = None
+        self._workspace_ready: dict[str, Callable[[BrowserPage], None]] = {}
+        self.workspace = Workspace(self.settings_page, self._create_workspace_page, loc, self)
+        self.stack = self.workspace.stack
+        self.setCentralWidget(self.workspace)
+        self.workspace.launcher_requested.connect(self._show_settings_keep_running)
+        self.workspace.stop_comfy_requested.connect(self._stop_and_show_settings)
 
         self.settings_page.stop_requested.connect(self._stop_and_show_settings)
         self.settings_page.quit_studio_requested.connect(self.quit_studio)
@@ -136,13 +164,9 @@ class MainWindow(QMainWindow):
         self.settings_page.web_app_open_requested.connect(self._open_running_web_app)
         self.settings_page.cancel_requested.connect(self._on_cancel_launch)
 
-        self.browser_page.settings_requested.connect(self._show_settings_keep_running)
-        self.browser_page.stop_requested.connect(self._stop_and_show_settings)
-
         # Ultimate RVC: процесс и watcher -- в RvcController.
         self.rvc = RvcController(self.config, loc=self.loc, parent=self)
         self._rvc_show_on_ready = False
-        self._rvc_loaded_port = None
         # Запуск/остановка RVC -- только с главного экрана (список режимов +
         # полоса «запущен»); в настройках остались только параметры.
         self.rvc.notice.connect(self.settings_page.set_status)
@@ -154,31 +178,20 @@ class MainWindow(QMainWindow):
         self.settings_page.rvc_open_requested.connect(self._show_rvc_browser)
         self.settings_page.rvc_stop_requested.connect(self._stop_rvc_and_show_settings)
         self.rvc.log_line.connect(self.settings_page.log_panel.append_line)
-        self.rvc_browser_page.settings_requested.connect(self._show_settings_from_rvc)
-        self.rvc_browser_page.stop_requested.connect(self._stop_rvc_and_show_settings)
 
         self.lm_studio = LmStudioController(self.config, loc=self.loc, parent=self)
         self.lm_studio.state_changed.connect(self._on_lm_studio_state_changed)
         self.lm_studio.ready.connect(self._show_lm_studio)
-        self.lm_studio.releasing.connect(self.lm_studio_page.unload)
+        self.lm_studio.releasing.connect(lambda: self.workspace.drop(LM_STUDIO))
         self.settings_page.lm_studio_launch_requested.connect(self._start_lm_studio_original)
         self.settings_page.lm_studio_open_requested.connect(self._open_lm_studio)
         self.settings_page.lm_studio_stop_requested.connect(self._stop_lm_studio)
-        self.lm_studio_page.settings_requested.connect(
-            lambda: self.stack.setCurrentWidget(self.settings_page)
-        )
-        self.lm_studio_page.stop_requested.connect(self._stop_lm_studio)
 
         self.lm_studio_app = LmStudioAppController(self.config, loc=self.loc, parent=self)
-        self._lm_studio_loaded_port = None
         self.lm_studio_app.state_changed.connect(self._on_lm_studio_app_state_changed)
         self.lm_studio_app.ready.connect(self._show_lm_studio_app)
-        self.lm_studio_app.releasing.connect(self.lm_studio_browser_page.unload)
+        self.lm_studio_app.releasing.connect(lambda: self.workspace.drop(LM_STUDIO_APP))
         self.settings_page.lm_studio_app_launch_requested.connect(self._start_lm_studio_app)
-        self.lm_studio_browser_page.settings_requested.connect(
-            lambda: self.stack.setCurrentWidget(self.settings_page)
-        )
-        self.lm_studio_browser_page.stop_requested.connect(self._stop_lm_studio)
 
         self.theme_manager.theme_applied.connect(self._on_app_theme_applied)
 
@@ -200,6 +213,9 @@ class MainWindow(QMainWindow):
         self.resource_monitor = ResourceMonitor(
             self._get_running_port, discover_port=self.remote.monitored_comfy_port
         )
+        self.queue = QueueController(self, self.open_workspace_job)
+        self.result_transfer = ResultTransferController(self)
+        self.workspace.queue_requested.connect(self.queue.show)
         self.resource_monitor.stats_updated.connect(self._on_stats_updated)
         self.log_bridge.progress_chunk_received.connect(
             self.resource_monitor.feed_log_line
@@ -231,12 +247,30 @@ class MainWindow(QMainWindow):
 
     def _on_stats_updated(self, stats):
         self.tray.update_stats(stats)
-        self.browser_page.update_stats(stats)
-        self.rvc_browser_page.update_stats(stats)
-        self.lm_studio_browser_page.update_stats(stats)
         self.settings_page.resource_bar.update_stats(stats)
         self.settings_page.dashboard.update_stats(stats)
         self.remote.publish_pc_status(stats)
+        if not self._shutdown_pending:
+            self._refresh_workspace_processes(stats)
+
+    def _refresh_workspace_processes(self, stats=None):
+        workloads = active_workloads()
+        comfy_running = self.launch_controller.is_comfy_running()
+        desktop_modes = self.launch_controller.stop_targets()
+        self.workspace.set_comfy_running(COMFYUI in workloads or comfy_running)
+        for mode in self.workspace.modes():
+            page = self.workspace.page(mode)
+            if stats is not None and isinstance(page, BrowserPage):
+                page.update_stats(stats)
+            if not is_comfy_family(mode):
+                continue
+            instance = workloads.get(mode)
+            if instance is not None and instance[2] is not None:
+                self.workspace.refresh(mode, instance[2], instance)
+            elif self.workspace.instance_id(mode) is not None and mode not in desktop_modes and not (
+                mode == COMFYUI and comfy_running
+            ):
+                self.workspace.drop(mode)
 
     # -- запуск/остановка ------------------------------------------------
 
@@ -256,17 +290,65 @@ class MainWindow(QMainWindow):
         else:
             self.launch_controller.open_running_app(mode, port, comfy_port, self.config.cfg)
 
+    def _create_workspace_page(self, mode):
+        if mode == LM_STUDIO:
+            page = LmStudioPage(self.loc)
+            page.stop_requested.connect(self._stop_lm_studio)
+        elif mode == LM_STUDIO_APP:
+            page = LmStudioBrowserPage(self.loc)
+            page.stop_requested.connect(self._stop_lm_studio)
+        elif mode in (RVC, RVC_GRADIO):
+            page = RvcBrowserPage(self.loc)
+            page.stop_requested.connect(self._stop_rvc_and_show_settings)
+        else:
+            if self._comfy_profile is None:
+                self._comfy_profile = SharedBrowserProfile(BrowserPage.PROFILE_NAME, BrowserPage.PROFILE_DIR, self)
+            page = BrowserPage(self.loc, shared_profile=self._comfy_profile)
+            page.stop_btn.hide()
+            if mode == COMFYUI:
+                page.load_finished.connect(self._sync_comfy_theme_after_load)
+        page.settings_btn.hide()
+        if isinstance(page, BrowserPage):
+            page.configure_appearance(self.config.cfg)
+            self.config.changed.connect(page.configure_appearance)
+        self.workspace_page_created.emit(mode, page)
+        return page
+
     def _show_comfyui_browser(self):
         log.info("Открываю встроенный браузер на ComfyUI")
         self.settings_page.hide_launch_progress()
-        self._browser_mode = COMFYUI
-        self.browser_page.load(self._session_cfg()["port"])
-        self.stack.setCurrentWidget(self.browser_page)
+        self._show_web_app_browser(COMFYUI, self._session_cfg()["port"])
 
     def _show_web_app_browser(self, mode, port):
-        self._browser_mode = mode
-        self.browser_page.load(port, allow_downloads=mode == IEDITOR)
-        self.stack.setCurrentWidget(self.browser_page)
+        page = self.workspace.open(mode, port, active_workloads().get(mode))
+        ready = self._workspace_ready.pop(mode, None)
+        if ready is not None:
+            ready(page)
+
+    def open_workspace_job(self, mode, prompt_id, comfy_port):
+        return self.open_workspace_tool(mode, lambda page: page.open_job(prompt_id), comfy_port=comfy_port)
+
+    def open_workspace_tool(self, mode, ready, *, comfy_port=None):
+        if not is_comfy_family(mode) or self._shutdown_pending:
+            return False
+        workloads = active_workloads()
+        active_comfy = workloads.get(COMFYUI)
+        running_port = self._get_running_port() or (active_comfy[2] if active_comfy else None)
+        comfy_port = comfy_port or running_port
+        if comfy_port is None:
+            return False
+        instance = workloads.get(mode)
+        port = comfy_port if mode == COMFYUI else instance[2] if instance else None
+        if port is not None:
+            self._workspace_ready[mode] = ready
+            self._open_running_web_app(mode, port, comfy_port)
+            self._restore_from_tray()
+            return True
+        if comfy_port == running_port:
+            self._workspace_ready[mode] = ready
+            self._on_launch(dict(self.config.cfg, interface=mode, port=comfy_port))
+            return True
+        return False
 
     def _sync_comfy_theme_after_load(self, ok):
         if ok:
@@ -275,23 +357,24 @@ class MainWindow(QMainWindow):
     def _on_app_theme_applied(self, theme_name):
         """Живая, без перезапуска, синхронизация палитры ComfyUI при смене
         темы приложения — см. apply_color_palette() в BrowserPage."""
-        if self._browser_mode != COMFYUI or not self._session_cfg().get("sync_comfy_theme"):
+        page = self.workspace.page(COMFYUI)
+        if page is None or not self._session_cfg().get("sync_comfy_theme"):
             return
         if not self.launch_controller.is_comfy_running():
             return
         palette = COMFY_PALETTE_MAP.get(theme_name, "dark")
-        self.browser_page.apply_color_palette(palette)
+        page.apply_color_palette(palette)
 
     def _show_settings_keep_running(self):
         running = self.launch_controller.is_comfy_running()
         self.settings_page.set_server_running(running, self._session_cfg().get("port"))
-        self.stack.setCurrentWidget(self.settings_page)
+        self.workspace.show_launcher()
 
     def _stop_and_show_settings(self):
         self._check_comfy_queue(self._confirm_stop_and_show_settings)
 
     def _check_comfy_queue(self, on_done):
-        if self._quitting or self._stop_confirmation_pending:
+        if self._quitting or self._stop_confirmation_pending or self._stop_draft_pending or self._shutdown_pending:
             return
         self._stop_confirmation_pending = True
 
@@ -306,13 +389,13 @@ class MainWindow(QMainWindow):
             finish,
         )
 
-    def _confirm_comfy_action(self, action, message, queue, error):
+    def _confirm_comfy_action(self, action, message, queue, error, *, check_queue=True, details=""):
         tr = self.settings_page._tr
         title = tr(action)
-        message = tr(message)
-        if queue is None or error is not None:
+        message = tr(message) + details
+        if check_queue and (queue is None or error is not None):
             message += "\n\n" + tr("Не удалось получить состояние очереди ComfyUI.")
-        elif queue.running or queue.pending:
+        elif check_queue and (queue.running or queue.pending):
             message += "\n\n" + tr(
                 "Выполняемые задания — {}. Ожидающие задания — {}. "
                 "Остановка прервёт выполнение и очистит очередь."
@@ -332,10 +415,17 @@ class MainWindow(QMainWindow):
         if self._confirm_comfy_action(
             "Остановить ComfyUI", "Остановить общий сервер ComfyUI и зависимые приложения?", queue, error,
         ):
-            self.browser_page.unload()
-            self._browser_mode = None
-            self.launch_controller.stop()
-            self.stack.setCurrentWidget(self.settings_page)
+            def stop(saved):
+                self._stop_draft_pending = False
+                if not saved:
+                    self.workspace.warn_draft_unsaved()
+                    return
+                self.launch_controller.stop()
+                self._refresh_workspace_processes()
+                self.workspace.show_launcher()
+
+            self._stop_draft_pending = True
+            self.workspace.flush_ieditor_draft(stop)
 
     # -- LM Studio ---------------------------------------------------------
 
@@ -343,19 +433,18 @@ class MainWindow(QMainWindow):
         self.settings_page.set_lm_studio_state(state, message)
         self.settings_page.settings_dialog.lm_studio_page.set_state(state)
         if state in ("stopped", "failed", "failed_active"):
-            if self.stack.currentWidget() is self.lm_studio_page:
-                self.stack.setCurrentWidget(self.settings_page)
+            self.workspace.drop(LM_STUDIO)
 
     def _show_lm_studio(self, hwnd):
         try:
-            self.lm_studio_page.load(hwnd)
+            self.workspace.open(LM_STUDIO, hwnd, hwnd)
         except (RuntimeError, OSError) as error:
+            self.workspace.drop(LM_STUDIO)
             self.lm_studio.fail(
                 self.loc.tr("Не удалось открыть окно LM Studio: {}").format(error)
                 if self.loc is not None else f"Не удалось открыть окно LM Studio: {error}"
             )
             return
-        self.stack.setCurrentWidget(self.lm_studio_page)
         self.showNormal()
         self.raise_()
 
@@ -384,11 +473,7 @@ class MainWindow(QMainWindow):
             self.lm_studio.start()
 
     def _show_lm_studio_app(self, port):
-        if (self._lm_studio_loaded_port != port
-                or self.lm_studio_browser_page.needs_reload()):
-            self.lm_studio_browser_page.load(port)
-            self._lm_studio_loaded_port = port
-        self.stack.setCurrentWidget(self.lm_studio_browser_page)
+        self.workspace.open(LM_STUDIO_APP, port, active_workloads().get(LM_STUDIO_APP))
 
     def _on_lm_studio_app_state_changed(self, state, message):
         self.settings_page.set_lm_studio_state(state, message)
@@ -396,9 +481,7 @@ class MainWindow(QMainWindow):
             self.settings_page.lm_studio_open_btn.setEnabled(True)
         self.settings_page.settings_dialog.lm_studio_page.set_state(state)
         if state in ("stopped", "failed", "failed_active"):
-            self._lm_studio_loaded_port = None
-            if self.stack.currentWidget() is self.lm_studio_browser_page:
-                self.stack.setCurrentWidget(self.settings_page)
+            self.workspace.drop(LM_STUDIO_APP)
 
     # -- Ultimate RVC ------------------------------------------------------
 
@@ -447,12 +530,8 @@ class MainWindow(QMainWindow):
         self.settings_page.settings_dialog.rvc_page.set_state(state, message)
         self._update_main_screen_for_rvc(state, message)
         if state in (RVC_STOPPED, RVC_FAILED):
-            # Остановлен или упал (в т.ч. уже после запуска): страницу с
-            # мёртвым сервером не держим, возвращаемся к настройкам.
-            self._rvc_loaded_port = None
-            self.rvc_browser_page.unload()
-            if self.stack.currentWidget() is self.rvc_browser_page:
-                self.stack.setCurrentWidget(self.settings_page)
+            self.workspace.drop(RVC)
+            self.workspace.drop(RVC_GRADIO)
 
     def _on_rvc_ready(self, _port):
         if self._rvc_show_on_ready:
@@ -462,22 +541,12 @@ class MainWindow(QMainWindow):
         port = self.rvc.port
         if port is None or self.rvc.state != RVC_RUNNING:
             return
-        if self._rvc_loaded_port != port:
-            self.rvc_browser_page.load(port)
-            self._rvc_loaded_port = port
-        self.stack.setCurrentWidget(self.rvc_browser_page)
+        mode = RVC_GRADIO if self.rvc.kind == MODE_GRADIO else RVC
+        self.workspace.open(mode, port, active_workloads().get(RVC))
         self._restore_from_tray()
 
-    def _show_settings_from_rvc(self):
-        # «Настройки» из окна браузера RVC -- сервер продолжает работать.
-        self.stack.setCurrentWidget(self.settings_page)
-
     def _stop_rvc_and_show_settings(self):
-        self._rvc_loaded_port = None
-        self.rvc_browser_page.unload()
         self.rvc.stop()
-        if self.stack.currentWidget() is self.rvc_browser_page:
-            self.stack.setCurrentWidget(self.settings_page)
 
     # -- трей --------------------------------------------------------
 
@@ -501,10 +570,8 @@ class MainWindow(QMainWindow):
         экран. Из-за этого лог/статус/кнопки на домашнем экране оставались
         на прежнем языке до перезапуска приложения, хотя дерево настроек и
         окна остальных инструментов обновлялись сразу же."""
-        self.browser_page.retranslate_ui()
-        self.rvc_browser_page.retranslate_ui()
-        self.lm_studio_page.retranslate_ui()
-        self.lm_studio_browser_page.retranslate_ui()
+        self.workspace.retranslate_ui()
+        self.queue.retranslate()
         self.tray.retranslate_ui()
         self.settings_page.retranslate_ui()
 
@@ -532,40 +599,175 @@ class MainWindow(QMainWindow):
         self._request_shutdown(restart=True)
 
     def _request_shutdown(self, *, restart=False):
-        if self._quitting or self._stop_confirmation_pending:
+        if self._quitting or self._stop_confirmation_pending or self._stop_draft_pending or self._shutdown_pending:
             return
-        if self.launch_controller.is_comfy_running() or (
-            self.remote.is_running() and active_port(COMFYUI) is not None
+        self._shutdown_pending = True
+        self._set_shutdown_enabled(False)
+        remote_pid = self.remote.shutdown_pid()
+        desktop_modes = self.launch_controller.stop_targets()
+        local_services = (
+            self.lm_studio.is_active(), self.lm_studio_app.is_active(),
+            remote_pid is not None, self.rvc.is_active(),
+        )
+        self._shutdown_task.run(
+            lambda: self._inspect_shutdown(desktop_modes, remote_pid, local_services),
+            lambda plan, error: self._confirm_shutdown(restart, plan, error),
+        )
+
+    def _inspect_shutdown(self, desktop_modes, remote_pid, local_services):
+        remote_workloads = owned_workloads(remote_pid, self._shutdown_remote_workloads)
+        port = self._get_running_port() or active_port(COMFYUI)
+        stop_comfy = COMFYUI in desktop_modes or COMFYUI in remote_workloads
+        plan = ShutdownPlan(
+            desktop_modes, remote_workloads, *local_services,
+            attached_comfy=bool(port and not stop_comfy), queue_port=port if stop_comfy else None,
+        )
+        if plan.queue_port is not None:
+            try:
+                plan.queue = ComfyAPIClient().get_queue(port=plan.queue_port)
+            except (OSError, ValueError, TypeError) as error:
+                plan.queue_error = error
+        return plan
+
+    def _set_shutdown_enabled(self, enabled):
+        self.workspace.setEnabled(enabled)
+        self.settings_page.settings_dialog.setEnabled(enabled)
+
+    def _confirm_shutdown(self, restart, plan, error):
+        if error is not None:
+            log.error("Failed to inspect Studio processes before shutdown", exc_info=error)
+            self._show_shutdown_failure([])
+            return
+        tr = self.settings_page._tr
+        processes = [mode_label(mode) for mode in plan.desktop_modes]
+        processes.extend(tr("{} (запущен через Remote)").format(mode_label(mode)) for mode in plan.remote_workloads)
+        processes.extend(label for active, label in (
+            (plan.lm_studio, "LM Studio"), (plan.lm_studio_app, "LM Studio · Studio"),
+            (plan.remote, "Remote"), (plan.rvc, "Ultimate RVC"),
+        ) if active)
+        details = "\n\n" + tr("Будут остановлены {}.").format(", ".join(processes)) if processes else ""
+        if plan.attached_comfy:
+            details += "\n\n" + tr("Подключённый сервер ComfyUI продолжит работу.")
+        action = "Перезапустить Studio" if restart else "Выйти из Studio"
+        if details and not self._confirm_comfy_action(
+            action, action + "?", plan.queue, plan.queue_error,
+            check_queue=plan.queue_port is not None, details=details,
         ):
-            self._check_comfy_queue(lambda queue, error: self._confirm_shutdown(restart, queue, error))
-        else:
-            self._finish_shutdown(restart)
-
-    def _confirm_shutdown(self, restart, queue, error):
-        if restart:
-            action = "Перезапустить Studio"
-            message = "Остановить ComfyUI и перезапустить Studio?"
-        else:
-            action = "Выйти из Studio"
-            message = "Остановить ComfyUI и выйти из Studio?"
-        if self._confirm_comfy_action(action, message, queue, error):
-            self._finish_shutdown(restart)
-
-    def _finish_shutdown(self, restart):
-        self._quitting = True
-        # LM Studio can veto the exit. Preserve ComfyUI and its queue until
-        # both controllers have released their processes.
-        if not self.lm_studio.stop() or not self.lm_studio_app.stop():
-            self._quitting = False
-            self.showNormal()
+            self._shutdown_pending = False
+            self._set_shutdown_enabled(True)
             return
 
+        self.workspace.flush_ieditor_draft(lambda saved: self._begin_shutdown(restart, plan, saved))
+
+    def _begin_shutdown(self, restart, plan, saved):
+        if not saved:
+            self._shutdown_pending = False
+            self._set_shutdown_enabled(True)
+            self.workspace.warn_draft_unsaved()
+            return
+        if plan.lm_studio:
+            self.lm_studio.prepare_stop()
+        self.lm_studio_app.prepare_stop()
+        self._shutdown_task.run(
+            lambda: (not plan.lm_studio or _stop_for_shutdown(self.lm_studio.stop_process, "LM Studio"),
+                     not plan.lm_studio_app or _stop_for_shutdown(self.lm_studio_app.stop_process, "LM Studio · Studio")),
+            lambda results, error: self._after_lm_studio_shutdown(restart, plan, results, error),
+        )
+
+    def _after_lm_studio_shutdown(self, restart, plan, results, error):
+        native, app = results if error is None else (False, False)
+        if plan.lm_studio:
+            self.lm_studio.finish_stop(native)
+        if plan.lm_studio_app:
+            self.lm_studio_app.finish_stop(app)
+        remaining = [label for complete, label in ((native, "LM Studio"), (app, "LM Studio · Studio")) if not complete]
+        if remaining:
+            self._show_shutdown_failure(remaining)
+            return
+
+        self._shutdown_remote_workloads = plan.remote_workloads
+        self.launch_controller.prepare_process_stop()
+        self.remote.prepare_stop()
+        self.rvc.prepare_stop()
+        self._shutdown_task.run(
+            lambda: self._stop_owned_services(plan),
+            lambda results, error: self._finish_shutdown(restart, plan, results, error),
+        )
+
+    def _stop_owned_services(self, plan):
+        desktop = _stop_for_shutdown(
+            lambda: self.launch_controller.stop_processes(watchers_stopped=True), "ComfyUI",
+        )
+        remote = _stop_for_shutdown(self.remote.stop_process, "Remote")
+        remote_workloads = {
+            mode: identity for mode, identity in plan.remote_workloads.items()
+            if not _stop_for_shutdown(
+                lambda: stop_workload(mode, terminate_process_tree, expected=identity), mode_label(mode),
+            )
+        }
+        rvc = _stop_for_shutdown(self.rvc.stop_process, "Ultimate RVC")
+        return desktop, remote, remote_workloads, rvc
+
+    def _finish_shutdown(self, restart, plan, results, error):
+        desktop, remote, remote_workloads, rvc = results if error is None else (
+            False, False, plan.remote_workloads, False,
+        )
+        self._shutdown_remote_workloads = remote_workloads
+        self.remote.finish_stop(remote)
+        self.rvc.finish_stop(rvc)
+        remaining_desktop_modes = self.launch_controller.stop_targets()
+        remaining = [mode_label(mode) for mode in remaining_desktop_modes]
+        remaining.extend(mode_label(mode) for mode in remote_workloads)
+        if not desktop and not remaining_desktop_modes:
+            remaining.append("ComfyUI")
+        if not remote:
+            remaining.append("Remote")
+        if not rvc:
+            remaining.append("Ultimate RVC")
+        if remaining:
+            port = self._get_running_port()
+            self.settings_page.hide_launch_progress()
+            self.settings_page.set_server_running(port is not None, port)
+            stopped_modes = (set(plan.desktop_modes) | set(plan.remote_workloads)) - (
+                set(remaining_desktop_modes) | set(remote_workloads)
+            )
+            for mode in stopped_modes:
+                self.workspace.drop(mode)
+            self._show_shutdown_failure(remaining)
+            return
+
+        self._quitting = True
         if not self.close():
             self._quitting = False
+            self._shutdown_pending = False
+            self._set_shutdown_enabled(True)
             return
         # Give QtWebEngine time to delete pages and flush persistent storage.
         finish = self._relaunch_process if restart else QApplication.instance().quit
         QTimer.singleShot(400, finish)
+
+    def _show_shutdown_failure(self, remaining):
+        self._set_shutdown_enabled(True)
+        self.showNormal()
+        tr = self.settings_page._tr
+        title = tr("Не удалось завершить работу Studio")
+        message = (
+            tr("Остались запущенные процессы — {}.").format(", ".join(remaining))
+            if remaining else tr("Не удалось определить, какие процессы Studio запущены.")
+        )
+        dialog = QMessageBox(QMessageBox.Warning, title, message, parent=self)
+        retry = dialog.addButton(tr("Повторить"), QMessageBox.AcceptRole)
+        resume = dialog.addButton(tr("Вернуться в лаунчер"), QMessageBox.RejectRole)
+        dialog.setDefaultButton(resume)
+        dialog.setEscapeButton(resume)
+        dialog.exec()
+        again = dialog.clickedButton() is retry
+        dialog.deleteLater()
+        self._shutdown_pending = False
+        if again:
+            self._request_shutdown()
+        else:
+            self.workspace.show_launcher()
 
     def closeEvent(self, event):
         if not self._quitting:
@@ -583,19 +785,8 @@ class MainWindow(QMainWindow):
                 )
             return
 
-        self.launch_controller.stop_processes()
         self.resource_monitor.stop()
         self.tray.hide()
-        # Remote независим от ComfyUI (см. §0.1 дорожной карты) -- всегда
-        # останавливается при настоящем выходе, независимо от того, был
-        # ли запущен ComfyUI (ветка выше это решение уже приняла).
-        self.remote.stop()
-        # Ultimate RVC -- дочерний процесс лаунчера, при настоящем выходе
-        # останавливается всегда (как Remote; в отличие от ComfyUI о нём не
-        # спрашиваем: незаконченной работы в нём не бывает -- результаты
-        # RVC пишет на диск сам).
-        self.rvc_browser_page.unload()
-        self.rvc.stop()
 
         # Явно отвязываем страницу ComfyUI от вида перед выходом (как и
         # при возврате в настройки без остановки, см. unload() выше) --
@@ -605,7 +796,7 @@ class MainWindow(QMainWindow):
         # держит список открытых вкладок/воркфлоу -- без сброса на диск
         # он "теряется", и после перезапуска лаунчера ComfyUI поднимается
         # с чистого листа, а сами воркфлоу приходится открывать заново.
-        self.browser_page.unload()
+        self.workspace.close_all()
         event.accept()
 
     def _relaunch_process(self):
@@ -688,4 +879,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

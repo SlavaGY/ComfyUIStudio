@@ -115,7 +115,7 @@ hiddenimports = [
 # у остальных пакетов в этом цикле. "zeroconf" -- mDNS-объявление
 # (comfyui_studio/remote/mdns.py), тянет собственные платформенные
 # модули определения сетевых интерфейсов.
-for _pkg in ("fastapi", "starlette", "uvicorn", "multipart", "websockets", "httpx", "httpcore", "zeroconf"):
+for _pkg in ("fastapi", "starlette", "uvicorn", "multipart", "websockets", "httpx", "httpcore", "zeroconf", "tzdata"):
     _datas, _binaries, _hiddenimports = collect_all(_pkg)
     datas += _datas
     binaries += _binaries

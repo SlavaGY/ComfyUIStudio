@@ -9,6 +9,7 @@
 
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 
@@ -58,7 +59,7 @@ def _fetch_json(url, timeout):
 
 
 def fetch_queue_status(port, timeout=1.5):
-    """Возвращает {"running", "pending", "running_ids", "step_totals"} из
+    """Возвращает счётчики, ID и объёмы шагов из
     /queue ComfyUI, или None, если недоступно.
 
     running_ids -- set() prompt_id заданий, которые ПРЯМО СЕЙЧАС
@@ -76,15 +77,24 @@ def fetch_queue_status(port, timeout=1.5):
     pending_items = data.get("queue_pending")
     if not isinstance(running_items, list) or not isinstance(pending_items, list):
         return None
-    running_ids = {item[1] for item in running_items if len(item) > 1}
+    def has_job_id(item):
+        return isinstance(item, list) and len(item) > 1 and isinstance(item[1], str)
+
+    pending_jobs = [item for item in pending_items if has_job_id(item)]
+    # /queue выдаёт внутреннюю кучу ComfyUI. Порядок задаётся приоритетом
+    # записи, в том числе для заданий, добавленных в начало очереди.
+    if all(isinstance(item[0], (int, float)) for item in pending_jobs):
+        pending_jobs.sort(key=lambda item: item[0])
+    running_ids = {item[1] for item in running_items if has_job_id(item)}
     step_totals = {}
     for item in running_items + pending_items:
-        if len(item) > 2:
+        if has_job_id(item) and len(item) > 2 and isinstance(item[2], dict):
             step_totals[item[1]] = count_steps_in_prompt(item[2])
     return {
         "running": len(running_items),
         "pending": len(pending_items),
         "running_ids": running_ids,
+        "pending_ids": tuple(item[1] for item in pending_jobs),
         "step_totals": step_totals,
     }
 
@@ -121,6 +131,7 @@ class QueueState:
     pending: int
     running_ids: set
     step_totals: dict
+    pending_ids: tuple[str, ...] = ()
 
 
 @dataclass
@@ -185,6 +196,24 @@ class ComfyAPIClient:
             return None
         return QueueState(**raw)
 
+    def supports_addressed_cancel(self, port=None) -> bool:
+        p = self._resolve_port(port)
+        if p is None:
+            return False
+        url = f"http://127.0.0.1:{p}/api/jobs/00000000-0000-4000-8000-000000000000/cancel"
+        # ComfyUI's CORS middleware answers OPTIONS for every path. TRACE
+        # reaches its router and cannot invoke the POST handler.
+        request = urllib.request.Request(url, method="TRACE")
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                methods = response.headers.get("Allow", "")
+        except urllib.error.HTTPError as error:
+            with error:
+                methods = error.headers.get("Allow", "") if error.code == 405 and error.headers else ""
+        except (OSError, ValueError):
+            return False
+        return "POST" in {method.strip() for method in methods.split(",")}
+
     def get_history_ids(self, port=None, timeout=None):
         """set() id всех завершённых заданий, или None. Отдельно от
         get_history() -- нужен только набор id (см. ResourceMonitor,
@@ -214,6 +243,27 @@ class ComfyAPIClient:
         if limit is not None:
             entries = entries[-limit:]
         return entries
+
+    def get_history_state(self, prompt_id: str, port=None, timeout=None) -> str:
+        p = self._resolve_port(port)
+        if p is None:
+            return "unknown"
+        path = urllib.parse.quote(prompt_id, safe="")
+        data = _fetch_json(f"http://127.0.0.1:{p}/history/{path}", timeout or self.timeout)
+        entry = data.get(prompt_id) if isinstance(data, dict) else None
+        if not isinstance(entry, dict):
+            return "unknown"
+        status = entry.get("status", {})
+        if not isinstance(status, dict):
+            return "unknown"
+        if any(isinstance(message, list) and message and message[0] == "execution_interrupted"
+               for message in status.get("messages", [])):
+            return "cancelled"
+        if status.get("status_str") == "error":
+            return "error"
+        if status.get("completed") is True or entry.get("outputs"):
+            return "done"
+        return "unknown"
 
     def get_system_stats(self, port=None, timeout=None):
         """Возвращает SystemStats или None, если порт неизвестен или опрос не удался."""

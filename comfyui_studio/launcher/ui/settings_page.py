@@ -555,7 +555,7 @@ class SettingsPage(QWidget):
             self.running_label.setText(f"ComfyUI уже запущен на порту {port}")
         self._comfy_busy = running
         self._refresh_launch_btn()
-        self.settings_dialog.set_running_state(running)
+        self.settings_dialog.set_running_state(running, port)
 
     def set_rvc_running(self, running: bool, port=None, mode=None):
         """Полоса «Ultimate RVC запущен» (зелёная, с Открыть/Остановить)."""
@@ -761,6 +761,17 @@ class SettingsPage(QWidget):
         if status_label is not None:
             status_label.setText(self._tr("{} открыт.").format(app.label))
             status_label.setStyleSheet("color: #6fbf73;")
+        return window
+
+    def import_promptvault_result(self, path):
+        app = next(app for app in EXTERNAL_APPS if app.subdir == "promptvault")
+        factory = IN_PROCESS_WINDOW_FACTORIES.get(app.subdir)
+        if factory is None:
+            return False
+        window = self._open_in_process_window(app, factory, self.external_status_labels.get(app.subdir))
+        if window is None or not window.gallery.add_dropped_files([str(path)]):
+            return False
+        return window.open_import_folder(path.parent)
 
     def _on_child_window_destroyed(self, subdir):
         from comfyui_studio.mem_diagnostics import log_memory

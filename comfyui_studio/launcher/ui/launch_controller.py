@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from subprocess import SubprocessError
+
+import psutil
 from PySide6.QtCore import QObject, Signal
 
 from ..core.comfy_process import ComfyProcess
@@ -318,31 +321,46 @@ class LaunchController(QObject):
         else:
             self._view.set_server_running(False)
 
-    def stop_processes(self, include_shared=False):
-        """Только процессы, без обращений к виду (используется и при
-        выходе из приложения)."""
+    def prepare_process_stop(self):
+        """Pause GUI watchers before a process stop can run in a worker."""
         self.launch_watcher.stop()
         self.imagine_launch_watcher.stop()
+
+    def stop_targets(self):
+        """Modes whose processes belong to this controller, including cold starts."""
+        return [mode for mode, process in self._owned_processes().items() if process.is_running()]
+
+    def _owned_processes(self):
+        processes = dict(self._app_processes)
+        if self.imagine_process is not None and self.imagine_process not in processes.values():
+            mode = self._pending_app_mode or IMAGINE
+            processes[mode] = self.imagine_process
+        if self.comfy_process is not None:
+            processes[COMFYUI] = self.comfy_process
+        return processes
+
+    def stop_processes(self, include_shared=False, *, watchers_stopped=False):
+        """Stop managed processes and preserve any that need another attempt."""
+        if not watchers_stopped:
+            self.prepare_process_stop()
         complete = True
-        processes = list(self._app_processes.values())
-        if self.imagine_process is not None and self.imagine_process not in processes:
-            processes.append(self.imagine_process)
-        for process in processes:
-            process.stop()
-            complete = not process.is_running() and complete
+        for mode, process in self._owned_processes().items():
+            try:
+                result = process.stop()
+                complete = (result is not False and not process.is_running()) and complete
+            except (OSError, RuntimeError, SubprocessError, psutil.Error):
+                log.exception("Failed to stop %s", mode)
+                complete = False
         if include_shared:
-            for mode in (IMAGINE, IMAGINE_PONY, IEDITOR):
+            for mode in (IMAGINE, IMAGINE_PONY, IEDITOR, COMFYUI):
                 complete = stop_workload(mode, terminate_process_tree) and complete
         self._app_processes = {
             mode: process for mode, process in self._app_processes.items() if process.is_running()
         }
-        self.imagine_process = None
-        self._comfy_ready = False
-        if self.comfy_process:
-            self.comfy_process.stop()
-            complete = not self.comfy_process.is_running() and complete
-        if include_shared:
-            complete = stop_workload(COMFYUI, terminate_process_tree) and complete
+        if self.imagine_process is not None and not self.imagine_process.is_running():
+            self.imagine_process = None
         if self._attached_port is not None and active_port(COMFYUI) != self._attached_port:
             self._attached_port = None
+        if not self.is_comfy_running():
+            self._comfy_ready = False
         return complete

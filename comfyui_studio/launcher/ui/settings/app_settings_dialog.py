@@ -56,6 +56,7 @@ from ...core.config_store import ConfigStore
 from ...core.logging_setup import log
 from .advanced_page import AdvancedSettingsPage
 from .comfyui_page import ComfyUISettingsPage
+from .diagnostics_page import DiagnosticsSettingsPage
 from .general_page import GeneralSettingsPage
 from .lm_studio_page import LmStudioSettingsPage
 from .prompt_builder_page import PromptBuilderSettingsPage
@@ -64,6 +65,7 @@ from .prompt_history_page import PromptHistorySettingsPage
 from .promptvault_page import PromptVaultSettingsPage
 from .remote_page import RemoteSettingsPage
 from .rvc_page import RvcSettingsPage
+from .storage_page import StorageSettingsPage
 
 # Желаемый размер окна при открытии и доля доступной области экрана, за
 # которую он выходить не должен (см. initial_geometry()).
@@ -185,6 +187,7 @@ class AppSettingsDialog(QDialog):
 
         self.general_page = GeneralSettingsPage(cfg, theme_manager, loc, parent=self, store=self.config)
         self.comfyui_page = ComfyUISettingsPage(cfg, loc, parent=self)
+        self.storage_page = StorageSettingsPage(self.config, loc, parent=self)
         self.prompt_builder_page = PromptBuilderSettingsPage(loc, parent=self)
         # PromptVaultSettingsPage сама открывает свою настоящую SettingsWindow
         # напрямую (см. comfyui_studio.promptvault.main.create_settings_window)
@@ -205,6 +208,11 @@ class AppSettingsDialog(QDialog):
         # (launcher_window.py) -- диалог процессом не владеет.
         self.rvc_page = RvcSettingsPage(cfg, loc, parent=self)
         self.lm_studio_page = LmStudioSettingsPage(cfg, loc, parent=self)
+        self.diagnostics_page = DiagnosticsSettingsPage(
+            self.config, cfg.get("interface"), loc, parent=self,
+        )
+        self.diagnostics_page.settings_requested.connect(self._show_comfy_settings)
+        self.diagnostics_page.refresh_requested.connect(self.flush)
 
         # (заголовок дерева, страница) -- см. _add_section ниже; заголовки
         # "ComfyUI"/"Prompt Builder"/"PromptVault" не переводятся -- это
@@ -214,6 +222,7 @@ class AppSettingsDialog(QDialog):
         self._sections = [
             (self._tr("Общие"), self.general_page),
             ("ComfyUI", self.comfyui_page),
+            (self._tr("Хранилище"), self.storage_page),
             ("Ultimate RVC", self.rvc_page),
             ("LM Studio", self.lm_studio_page),
             ("Prompt Builder", self.prompt_builder_page),
@@ -221,6 +230,7 @@ class AppSettingsDialog(QDialog):
             (self._tr("Генератор промптов"), self.prompt_generator_page),
             (self._tr("История промптов"), self.prompt_history_page),
             (self._tr("Удалённый доступ"), self.remote_page),
+            (self._tr("Диагностика"), self.diagnostics_page),
             (self._tr("Дополнительно"), self.advanced_page),
         ]
         self._tree_items: list[QTreeWidgetItem] = []
@@ -264,6 +274,7 @@ class AppSettingsDialog(QDialog):
         self._apply_interface_appearance(cfg)
 
     def _apply_interface_appearance(self, cfg):
+        self.comfyui_page.cfg = cfg
         mode = interface_mode(cfg.get("studio_interface"))
         if mode != self._interface_mode:
             self._interface_mode = mode
@@ -283,8 +294,15 @@ class AppSettingsDialog(QDialog):
     # пока сервер уже работает (перенесено из старого
     # SettingsPage.set_server_running) ------------------------------
 
-    def set_running_state(self, running: bool) -> None:
+    def set_running_state(self, running: bool, port: int | None = None) -> None:
         self.comfyui_page.set_editable(not running)
+        self.diagnostics_page.set_comfy_port(port if running else None)
+
+    def _show_comfy_settings(self):
+        for item, (_title, page) in zip(self._tree_items, self._sections):
+            if page is self.comfyui_page:
+                self.tree.setCurrentItem(item)
+                break
 
     # -- автосохранение (ComfyUI/Advanced страницы) -----------------------
 
@@ -449,6 +467,7 @@ class AppSettingsDialog(QDialog):
         titles = [
             self._tr("Общие"),
             "ComfyUI",
+            self._tr("Хранилище"),
             "Ultimate RVC",
             "LM Studio",
             "Prompt Builder",
@@ -456,12 +475,14 @@ class AppSettingsDialog(QDialog):
             self._tr("Генератор промптов"),
             self._tr("История промптов"),
             self._tr("Удалённый доступ"),
+            self._tr("Диагностика"),
             self._tr("Дополнительно"),
         ]
         for item, title in zip(self._tree_items, titles):
             item.setText(0, title)
         self.general_page.retranslate_ui()
         self.comfyui_page.retranslate_ui()
+        self.storage_page.retranslate_ui()
         self.rvc_page.retranslate_ui()
         self.lm_studio_page.retranslate_ui()
         self.prompt_builder_page.retranslate_ui()
@@ -469,4 +490,5 @@ class AppSettingsDialog(QDialog):
         self.prompt_generator_page.retranslate_ui()
         self.prompt_history_page.retranslate_ui()
         self.remote_page.retranslate_ui()
+        self.diagnostics_page.retranslate_ui()
         self.advanced_page.retranslate_ui()

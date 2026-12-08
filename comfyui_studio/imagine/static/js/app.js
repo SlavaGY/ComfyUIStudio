@@ -117,10 +117,6 @@ async function init() {
 // когда prompt_id вообще был передан.
 async function initDeepLinkedGeneration() {
   const promptId = new URLSearchParams(location.search).get('prompt_id');
-  // Без prompt_id (обычный запуск апп) искать в recent нечего -- сразу
-  // считаем "найденным", чтобы не уйти ниже в опрос несуществующего id.
-  let foundTappedOne = !promptId;
-
   let items = [];
   try {
     const res = await fetch('api/generate/recent?limit=20');
@@ -135,40 +131,54 @@ async function initDeepLinkedGeneration() {
   if (items.length) {
     el('galleryEmpty').hidden = true;
     for (const item of items) {
-      if (promptId && item.prompt_id === promptId) foundTappedOne = true;
-      for (const img of item.images) {
-        appendPlate(img.url);
-      }
+      item.images.forEach((img, index) => {
+        if (!galleryPlates(item.prompt_id).some((plate) => plate.dataset.outputIndex === String(index))) {
+          appendPlate(img.url, item.prompt_id, index);
+        }
+      });
     }
   }
 
-  if (promptId && !foundTappedOne) {
-    // Генерация из уведомления либо ещё не попала в /history (только
-    // что завершилась/вот-вот завершится -- гонка между push и записью
-    // в историю ComfyUI), либо recent-запрос выше не удался вовсе --
-    // оба случая закрывает уже существующий путь опроса конкретного
-    // prompt_id, тот же, что и для обычной, только что запущенной со
-    // страницы генерации.
-    const pendingPlate = addPendingPlate();
-    state.activeGenerations = (state.activeGenerations || 0) + 1;
-    updateGenerateBtnLabel();
-    pollGeneration(promptId, pendingPlate);
-  }
+  if (promptId) focusStudioJob(promptId);
 }
+
+function galleryPlates(promptId) {
+  return [...el('galleryGrid').querySelectorAll('[data-prompt-id]')]
+    .filter((plate) => plate.dataset.promptId === promptId);
+}
+
+function focusStudioJob(promptId) {
+  const [plate] = galleryPlates(promptId);
+  if (plate) {
+    plate.scrollIntoView({block: 'nearest'});
+    if (plate.dataset.outputIndex !== undefined) plate.click();
+    else plate.dataset.focusWhenReady = '';
+    return;
+  }
+  const pending = addPendingPlate();
+  pending.dataset.focusWhenReady = '';
+  state.activeGenerations = (state.activeGenerations || 0) + 1;
+  updateGenerateBtnLabel();
+  void pollGeneration(promptId, pending);
+}
+
+window.openStudioJob = focusStudioJob;
 
 // Тот же приём, что и insertPlateBefore() ниже (клик -> лайтбокс), но
 // добавляет плашку В КОНЕЦ текущего списка, а не перед конкретным
 // узлом -- нужно для initDeepLinkedGeneration(), которая строит галерею
 // с нуля из уже готового списка (в порядке "от новых к старым", см.
 // /api/generate/recent), а не вставляет один результат в существующую.
-function appendPlate(url) {
+function appendPlate(url, promptId, outputIndex) {
   const plate = document.createElement('div');
   plate.className = 'plate';
+  plate.dataset.promptId = promptId;
+  plate.dataset.outputIndex = outputIndex;
   const img = document.createElement('img');
   img.src = url;
   img.alt = 'generated';
   plate.appendChild(img);
-  plate.addEventListener('click', () => openLightbox(url));
+  plate.addEventListener('click', () => openLightbox(plate));
   el('galleryGrid').appendChild(plate);
   return plate;
 }
@@ -882,6 +892,7 @@ async function interruptGeneration(promptId, plate, stopBtn) {
 }
 
 async function pollGeneration(promptId, pendingPlate) {
+  pendingPlate.dataset.promptId = promptId;
   try {
     const res = await fetch(`api/generate/${promptId}/status`);
     const data = await res.json();
@@ -904,19 +915,21 @@ async function pollGeneration(promptId, pendingPlate) {
       // ожидания, а не наверх всей галереи -- иначе завершение одной
       // генерации визуально расталкивало плашки других, ещё не
       // готовых, генераций, стоящих в очереди (см. баг).
-      for (const img of data.images) {
-        insertPlateBefore(pendingPlate, img.url);
-      }
+      data.images.forEach((img, index) => {
+        const plate = galleryPlates(promptId).find((item) => item.dataset.outputIndex === String(index))
+          || insertPlateBefore(pendingPlate, img.url, promptId, index);
+        if (index === 0 && pendingPlate.dataset.focusWhenReady !== undefined) plate.click();
+      });
       pendingPlate.remove();
       finishGeneration();
       return;
-    } else if (data.state === 'error') {
+    } else if (data.state === 'error' || data.state === 'cancelled') {
       pendingPlate.remove();
       // Пользователь сам остановил именно эту генерацию (см.
       // interruptGeneration выше) -- честно показываем это отдельно от
       // настоящей ошибки выполнения, обычным info-баннером, а не
       // тревожным error-баннером.
-      if (pendingPlate.dataset.userStopped) {
+      if (pendingPlate.dataset.userStopped || data.state === 'cancelled') {
         showInfo(t('Генерация остановлена'));
       } else {
         showError(t('ComfyUI сообщил об ошибке выполнения'));
@@ -933,14 +946,16 @@ async function pollGeneration(promptId, pendingPlate) {
   setTimeout(() => pollGeneration(promptId, pendingPlate), 1200);
 }
 
-function insertPlateBefore(referenceNode, url) {
+function insertPlateBefore(referenceNode, url, promptId, outputIndex) {
   const plate = document.createElement('div');
   plate.className = 'plate';
+  plate.dataset.promptId = promptId;
+  plate.dataset.outputIndex = outputIndex;
   const img = document.createElement('img');
   img.src = url;
   img.alt = 'generated';
   plate.appendChild(img);
-  plate.addEventListener('click', () => openLightbox(url));
+  plate.addEventListener('click', () => openLightbox(plate));
   referenceNode.parentNode.insertBefore(plate, referenceNode);
   window.studioRevealPreview?.(img);
   return plate;
@@ -948,7 +963,11 @@ function insertPlateBefore(referenceNode, url) {
 
 // ---------------------------------------------------------------- лайтбокс (просмотр в исходном разрешении)
 
-function openLightbox(url) {
+let selectedLightboxPlate = null;
+
+function openLightbox(plate) {
+  selectedLightboxPlate = plate;
+  window.setStudioResult?.('imagine', plate);
   const img = el('lightboxImg');
   // Сбрасываем инлайн-размеры от предыдущей картинки -- иначе на
   // мгновение (до onload) новая картинка отрисуется с размерами
@@ -960,7 +979,7 @@ function openLightbox(url) {
   el('lightboxZoom').value = 100;
   el('lightboxZoomValue').textContent = '100%';
   img.onload = () => setLightboxZoom(100);
-  img.src = url;
+  img.src = plate.querySelector('img').src;
   el('lightbox').hidden = false;
   el('lightboxViewport').scrollTo(0, 0);
   lightboxDrag.active = false;
@@ -969,6 +988,7 @@ function openLightbox(url) {
 }
 
 function closeLightbox() {
+  selectedLightboxPlate = null;
   el('lightbox').hidden = true;
   el('lightboxImg').src = '';
 }
@@ -1015,30 +1035,22 @@ function setLightboxZoom(percent) {
   viewport.scrollTop = (newHeight - viewport.clientHeight) / 2;
 }
 
-// Список URL всех ГОТОВЫХ изображений в текущем порядке DOM (плашки
-// "в процессе" не в счёт, листать по ним нечего) -- запрашивается
-// каждый раз заново, а не кэшируется, чтобы навигация всегда отражала
-// актуальное состояние галереи, даже если пока лайтбокс был открыт
-// подоспели новые изображения.
-function getGalleryImageUrls() {
-  return Array.from(document.querySelectorAll('#galleryGrid .plate:not(.plate--pending) img')).map((img) => img.getAttribute('src'));
+function getGalleryImagePlates() {
+  return [...document.querySelectorAll('#galleryGrid .plate[data-output-index]')];
 }
 
 function updateLightboxNavState() {
-  const urls = getGalleryImageUrls();
-  const multiple = urls.length > 1;
+  const multiple = getGalleryImagePlates().length > 1;
   el('lightboxPrev').disabled = !multiple;
   el('lightboxNext').disabled = !multiple;
 }
 
 function navigateLightbox(direction) {
-  const urls = getGalleryImageUrls();
-  if (urls.length < 2) return;
-  const currentUrl = el('lightboxImg').getAttribute('src');
-  const idx = urls.indexOf(currentUrl);
-  if (idx === -1) return;
-  const nextIdx = (idx + direction + urls.length) % urls.length; // с зацикливанием на концах
-  openLightbox(urls[nextIdx]);
+  const plates = getGalleryImagePlates();
+  if (plates.length < 2) return;
+  const index = plates.indexOf(selectedLightboxPlate);
+  if (index < 0) return;
+  openLightbox(plates[(index + direction + plates.length) % plates.length]);
 }
 
 // ================================================================

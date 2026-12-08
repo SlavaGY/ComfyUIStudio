@@ -51,22 +51,10 @@ def isolated(tmp_path, monkeypatch):
     return tmp_path
 
 
-def _from_loopback(asgi_app):
-    """TestClient(client=...) есть не во всех Starlette (fastapi 0.110 его не
-    знает), поэтому подменяем адрес клиента обёрткой над ASGI-приложением."""
-
-    async def wrapper(scope, receive, send):
-        if scope["type"] in ("http", "websocket"):
-            scope = {**scope, "client": ("127.0.0.1", 50000)}
-        await asgi_app(scope, receive, send)
-
-    return wrapper
-
-
 @pytest.fixture
-def studio():
+def studio(client_from):
     """Клиент "с самого ПК" -- 127.0.0.1, как Studio UI."""
-    return TestClient(_from_loopback(app))
+    return client_from(app, "127.0.0.1")
 
 
 @pytest.fixture

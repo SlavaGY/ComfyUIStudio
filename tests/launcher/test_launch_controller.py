@@ -307,6 +307,27 @@ def test_stop_processes_never_touches_the_view(env):
     env.iw.stop.assert_called_once_with()
 
 
+def test_process_stop_retains_only_the_children_that_need_a_retry(env):
+    comfy, imagine = env.comfy(), env.imagine()
+    env.ctl.comfy_process = comfy
+    env.ctl._app_processes = {"imagine": imagine}
+    original_stop = comfy.stop
+    comfy.stop = MagicMock(return_value=False)
+
+    env.ctl.prepare_process_stop()
+    assert env.ctl.stop_processes(watchers_stopped=True) is False
+
+    assert imagine.stopped
+    assert env.ctl.is_comfy_running()
+    assert env.ctl.stop_targets() == ["comfyui"]
+    env.cw.stop.assert_called_once_with()
+    env.iw.stop.assert_called_once_with()
+    comfy.stop = original_stop
+
+    assert env.ctl.stop_processes(watchers_stopped=True) is True
+    assert env.ctl.stop_targets() == []
+
+
 def test_stop_without_any_process_is_safe(env):
     env.ctl.stop()
     env.ctl.stop_processes()

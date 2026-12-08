@@ -258,12 +258,30 @@ class RvcController(QObject):
         self.watcher.start(self._port, process)
 
     def stop(self):
+        self.prepare_stop()
+        return self.finish_stop(self.stop_process())
+
+    def prepare_stop(self):
         self.watcher.stop()
         self._alive_timer.stop()
+
+    def stop_process(self):
         if self._process is not None:
             self._process.stop()
-            self._process = None
+            return not self._process.is_running()
+        return True
+
+    def finish_stop(self, complete):
+        if not complete:
+            if self._state == STARTING:
+                self.watcher.start(self._port, self._process)
+            elif self._state == RUNNING:
+                self._alive_timer.start()
+            self.notice.emit(self._tr("Не удалось остановить Ultimate RVC."))
+            return False
+        self._process = None
         self._set_state(STOPPED, "")
+        return True
 
     # -- реакции watcher'а ----------------------------------------------------
 

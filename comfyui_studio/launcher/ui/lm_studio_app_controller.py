@@ -119,15 +119,28 @@ class LmStudioAppController(QObject):
             self._state("failed", message)
 
     def stop(self):
+        self.prepare_stop()
+        return self.finish_stop(self.stop_process())
+
+    def is_active(self):
+        return self._process is not None
+
+    def prepare_stop(self):
         self._timer.stop()
         self._task.cancel()
         self.releasing.emit()
+
+    def stop_process(self):
         if self._process is not None:
             self._process.stop()
-            if self._process.is_running():
-                self._state("failed_active", self._tr("Не удалось остановить LM Studio."))
-                self._timer.start()
-                return False
+            return not self._process.is_running()
+        return True
+
+    def finish_stop(self, complete):
+        if not complete:
+            self._state("failed_active", self._tr("Не удалось остановить LM Studio."))
+            self._timer.start()
+            return False
         self._process = None
         self._state("stopped")
         return True

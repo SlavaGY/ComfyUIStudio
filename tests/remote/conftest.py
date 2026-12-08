@@ -22,6 +22,22 @@ GenerationWatcher на каждое generation.completed / generation.error
 import pytest
 
 
+@pytest.fixture
+def client_from():
+    """Set the ASGI peer address on all supported Starlette versions."""
+    from fastapi.testclient import TestClient
+
+    def create(app, address):
+        async def with_peer(scope, receive, send):
+            if scope["type"] in ("http", "websocket"):
+                scope = {**scope, "client": (address, 50000)}
+            await app(scope, receive, send)
+
+        return TestClient(with_peer)
+
+    return create
+
+
 @pytest.fixture(autouse=True)
 def sent_pushes(monkeypatch, tmp_path):
     from comfyui_studio.remote import device_store, fcm

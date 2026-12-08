@@ -10,6 +10,7 @@ import pytest
 @pytest.mark.parametrize(("harness", "script"), [
     ("history_ui.cjs", "history.js"),
     ("model_readiness_ui.cjs", "app.js"),
+    ("transfer_ui.cjs", "transfer.js"),
 ])
 def test_editor_ui(harness, script):
     node = shutil.which("node")

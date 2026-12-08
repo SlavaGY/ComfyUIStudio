@@ -126,19 +126,40 @@ class ComfyClient:
     def get_queue_position(self, prompt_id: str):
         """(is_running, position_in_pending) -- грубая оценка того, где
         сейчас задание, если его ещё нет в /history."""
+        return self.get_queue_positions().get(prompt_id, (False, None))
+
+    def get_queue_positions(self) -> dict[str, tuple[bool, int]]:
+        """One queue snapshot for multiple IEditor status requests."""
         data = self._get("/queue")
         running = data.get("queue_running", [])
         pending = data.get("queue_pending", [])
+        positions: dict[str, tuple[bool, int]] = {}
+        for idx, item in enumerate(pending, start=1):
+            if len(item) > 1 and isinstance(item[1], str):
+                positions.setdefault(item[1], (False, idx))
         for item in running:
-            if len(item) > 1 and item[1] == prompt_id:
-                return True, 0
-        for idx, item in enumerate(pending):
-            if len(item) > 1 and item[1] == prompt_id:
-                return False, idx + 1
-        return False, None
+            if len(item) > 1 and isinstance(item[1], str):
+                positions[item[1]] = True, 0
+        return positions
 
     def interrupt(self) -> None:
         self._post("/interrupt", {})
+
+    def delete_pending(self, prompt_id: str) -> bool:
+        running, position = self.get_queue_position(prompt_id)
+        if running or position is None:
+            return False
+        self._post("/queue", {"delete": [prompt_id]})
+        running, position = self.get_queue_position(prompt_id)
+        return not running and position is None and self.get_history(prompt_id) is None
+
+    def cancel_running(self, prompt_id: str) -> bool:
+        running, _position = self.get_queue_position(prompt_id)
+        if not running:
+            return False
+        path = urllib.parse.quote(prompt_id, safe="")
+        response = self._post(f"/api/jobs/{path}/cancel", {})
+        return isinstance(response, dict) and response.get("cancelled") is True
 
     def free_memory(self, unload_models: bool = True, free_memory: bool = True) -> None:
         """POST /free -- штатный эндпоинт ComfyUI для выгрузки моделей

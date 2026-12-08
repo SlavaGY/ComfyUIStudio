@@ -12,6 +12,7 @@
 
 import logging
 import time
+import uuid
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException
@@ -19,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from comfyui_studio.imagine.backend.comfy_client import ComfyClient, ComfyUIError
 from comfyui_studio.imagine.backend.workflow import find_output_images
+from comfyui_studio.job_index import JobIndex, server_id
 from comfyui_studio.web_common import (
     CachedStaticFiles,
     CachePolicyMiddleware,
@@ -27,11 +29,18 @@ from comfyui_studio.web_common import (
     static_dir,
 )
 from comfyui_studio.web_common.image_stream import stream_image
+from comfyui_studio.web_common.queue_actions import (
+    cancel_pending_job,
+    cancel_running_job,
+    interrupted,
+    was_cancelled,
+)
 
 from . import config_store, workflow
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("imagine_pony")
+JOB_SOURCE = "imagine_pony"
 
 _STATIC_DIR = static_dir("imagine_pony")
 
@@ -312,6 +321,7 @@ def generate(req: GenerationRequest):
         prompt_id = client.queue_prompt(graph)
     except ComfyUIError as exc:
         raise HTTPException(502, f"ComfyUI отклонил задание: {exc}") from exc
+    JobIndex().register(server_id(client.host, client.port), prompt_id, JOB_SOURCE)
     return {"prompt_id": prompt_id, "seed": seed}
 
 
@@ -342,6 +352,8 @@ def recent_generations(limit: int = 20):
 @app.get("/api/generate/{prompt_id}/status")
 def generation_status(prompt_id: str):
     client = get_client()
+    if was_cancelled(client, prompt_id, JOB_SOURCE):
+        return {"state": "cancelled", "images": []}
     try:
         entry = client.get_history(prompt_id)
     except ComfyUIError as exc:
@@ -350,6 +362,8 @@ def generation_status(prompt_id: str):
     if entry is not None:
         images = find_output_images(entry)
         status = entry.get("status", {})
+        if interrupted(status):
+            return {"state": "cancelled", "images": []}
         return {
             "state": "done" if images else ("error" if status.get("completed") is False else "done"),
             "images": _image_urls(images),
@@ -372,6 +386,16 @@ def interrupt(prompt_id: str):
     # выполняется сейчас (так же устроено в Imagine).
     get_client().interrupt()
     return {"ok": True}
+
+
+@app.post("/api/generate/{prompt_id}/cancel-pending")
+def cancel_pending(prompt_id: uuid.UUID):
+    return cancel_pending_job(get_client(), str(prompt_id), JOB_SOURCE)
+
+
+@app.post("/api/generate/{prompt_id}/cancel-running")
+def cancel_running(prompt_id: uuid.UUID):
+    return cancel_running_job(get_client(), str(prompt_id), JOB_SOURCE)
 
 
 @app.get("/api/image")
