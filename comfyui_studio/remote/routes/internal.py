@@ -32,7 +32,7 @@ class GenerationProgressPayload(BaseModel):
     max: int
 
 
-@router.post("/internal/pc-status", status_code=204, response_class=Response)
+@router.post("/internal/pc-status", status_code=204, response_model=None, response_class=Response)
 async def post_pc_status(payload: PcStatus, x_studio_telemetry: str = Header(default="")) -> None:
     key = os.environ.get(TELEMETRY_KEY_ENV)
     if not key or not secrets.compare_digest(key.encode(), x_studio_telemetry.encode()):
